@@ -5,6 +5,12 @@
 # runs the pull request's code: Amplify builds the commit in its own
 # environment, so the AWS credentials here never sit next to untrusted code.
 #
+# Amplify builds the head of a connected branch, so deploy_preview first moves
+# the preview branch to the exact commit Intent checked (a ref update through
+# the API, no checkout). The preview branch belongs to Intent: don't work on
+# it, and turn off Amplify's automatic builds for it, so only checked commits
+# are deployed.
+#
 # Every target is fixed by repository variables a maintainer sets, never by
 # workflow inputs: the app, the branch and the one URL the health check calls.
 #   INTENT_AWS_REGION        e.g. us-east-1
@@ -78,6 +84,10 @@ jobs:
   preview:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      # Moves the preview branch (and nothing else) to the checked commit.
+      contents: write
+      id-token: write
     steps:
       - name: Validate inputs and configuration
         run: |
@@ -99,6 +109,44 @@ jobs:
           fi
           [[ "$PREVIEW_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::INTENT_PREVIEW_URL must be an https origin"; exit 1; }
           [[ "$HEALTH_PATH" =~ ^/[A-Za-z0-9/_.-]*$ ]] || { echo "::error::INTENT_HEALTH_PATH must be a plain path"; exit 1; }
+
+      # The same rules Intent applies when the preview target is saved, checked
+      # again here because the repository variable can change on its own.
+      - name: Point the preview branch at the commit
+        if: inputs.tool == 'deploy_preview'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$BRANCH" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+            || { echo "::error::INTENT_AMPLIFY_BRANCH must be lowercase letters, digits and hyphens"; exit 1; }
+          case "$BRANCH" in
+            "$DEFAULT_BRANCH"|main|master|prod|production|release|live)
+              echo "::error::$BRANCH isn't a preview branch: Intent won't move a default or production branch"; exit 1 ;;
+          esac
+
+          current=$(gh api "repos/$REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || true)
+          [[ "$current" =~ ^[0-9a-f]{40}$ ]] || current=""
+          if [[ "$current" == "$SHA" ]]; then
+            echo "$BRANCH already points at $SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Moving the head branch of an open pull request would rewrite it.
+          open=$(gh api "repos/$REPOSITORY/pulls?state=open&head=${REPOSITORY%%/*}:$BRANCH" --jq length)
+          if (( open > 0 )); then
+            echo "::error::$BRANCH is the head branch of an open pull request, and moving it would replace that pull request's commits. Keep $BRANCH for previews only: work on another branch."
+            exit 1
+          fi
+
+          if [[ -n "$current" ]]; then
+            gh api --method PATCH "repos/$REPOSITORY/git/refs/heads/$BRANCH" \
+              -f sha="$SHA" -F force=true --silent
+          else
+            gh api --method POST "repos/$REPOSITORY/git/refs" \
+              -f ref="refs/heads/$BRANCH" -f sha="$SHA" --silent
+          fi
+          echo "Moved $BRANCH from ${current:-nothing} to $SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Get short-lived AWS credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
