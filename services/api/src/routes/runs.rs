@@ -10,7 +10,8 @@ use serde_json::json;
 use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
-use crate::store::is_run_id;
+use crate::analysis::analyze_run;
+use crate::store::{RunState, is_run_id};
 
 pub async fn list(
     State(state): State<AppState>,
@@ -46,6 +47,48 @@ pub async fn show(
         return not_found();
     }
     match state.store.run(repository_id, &run_id).await {
+        Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
+        Ok(None) => not_found(),
+        Err(_) => storage_unavailable(),
+    }
+}
+
+/// `POST /repositories/{id}/runs/{run_id}/analyze`: analyze again, with the
+/// session's installation (fresh after a reconnect). Only a run waiting for
+/// an analysis, or whose analysis failed, changes.
+pub async fn analyze(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repository_id, run_id)): Path<(u64, String)>,
+) -> Response {
+    let session = match authorize(&state, &headers, repository_id) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let not_found = || {
+        error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "There's no run with that id in this repository.",
+        )
+    };
+    if !is_run_id(&run_id) {
+        return not_found();
+    }
+    let run = match state.store.run(repository_id, &run_id).await {
+        Ok(Some(run)) => run,
+        Ok(None) => return not_found(),
+        Err(_) => return storage_unavailable(),
+    };
+    if !matches!(run.status, RunState::Queued | RunState::AnalysisFailed) {
+        return Json(json!({ "run": run })).into_response();
+    }
+    let outcome = analyze_run(state.github.as_ref(), session.installation_id, &run).await;
+    match state
+        .store
+        .finish_analysis(repository_id, &run_id, outcome)
+        .await
+    {
         Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
         Ok(None) => not_found(),
         Err(_) => storage_unavailable(),

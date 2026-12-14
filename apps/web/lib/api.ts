@@ -110,9 +110,29 @@ export type LiveRun = {
   head_ref: string;
   sender: string;
   trigger: string;
-  status: "queued" | "superseded";
+  status: "queued" | "analyzed" | "analysis_failed" | "superseded";
   created_at: number;
   superseded_by: string | null;
+  analysis: ChangeAnalysis | null;
+  analysis_error: string | null;
+};
+
+/** `intent_core::change_analysis::ChangeAnalysis`. */
+export type ChangeAnalysis = {
+  total_files: number;
+  additions: number;
+  deletions: number;
+  files: {
+    path: string;
+    status: string;
+    additions: number;
+    deletions: number;
+    previous_path: string | null;
+    kind: "migration" | "dependency" | "workflow" | "test" | "docs" | "source";
+    conditions: string[];
+  }[];
+  conditions: { condition: string; reason: string; files: string[] }[];
+  uncertainty: string[];
 };
 
 /** A response the caller has to handle: the status and the parsed JSON body. */
@@ -157,6 +177,8 @@ export const api = {
   previewVariables: (repositoryId: number) => call<{ variables: VariablesCheck | null }>(`repositories/${repositoryId}/preview-target/variables`),
   session: () => call<Session>("session"),
   runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
+  analyzeRun: (repositoryId: number, runId: string) =>
+    call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/analyze`, { method: "POST", body: {} }),
   run: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}`),
   events: (repositoryId: number) =>

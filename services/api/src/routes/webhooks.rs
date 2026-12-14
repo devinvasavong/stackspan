@@ -10,6 +10,7 @@ use serde_json::json;
 use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
+use crate::analysis::analyze_run;
 use crate::webhook::{PullRequestDelivery, parse_pull_request, signature_matches};
 
 /// Verifies, deduplicates and applies one delivery. Anything GitHub should not
@@ -74,15 +75,42 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
         Ok(false) => return accepted(json!({ "status": "duplicate" })),
         Err(_) => return storage_unavailable(),
     }
-    match state.store.record_pull_request(event).await {
-        Ok(received) => accepted(json!({
-            "status": "recorded",
-            "head_sha": received.event.head_sha,
-            "superseded": received.superseded,
-            "run_id": received.run_id,
-        })),
-        Err(_) => storage_unavailable(),
+    let received = match state.store.record_pull_request(event).await {
+        Ok(received) => received,
+        Err(_) => return storage_unavailable(),
+    };
+    // A new run is analyzed now, within GitHub's wait. A failure is saved on
+    // the run (it can be retried from the dashboard); the event still counts.
+    let mut analysis = "unchanged";
+    if received.new_run
+        && let Ok(Some(run)) = state
+            .store
+            .run(received.event.repository_id, &received.run_id)
+            .await
+    {
+        let outcome =
+            analyze_run(state.github.as_ref(), received.event.installation_id, &run).await;
+        analysis = if outcome.is_ok() {
+            "analyzed"
+        } else {
+            "failed"
+        };
+        if state
+            .store
+            .finish_analysis(run.repository_id, &run.id, outcome)
+            .await
+            .is_err()
+        {
+            analysis = "not_saved";
+        }
     }
+    accepted(json!({
+        "status": "recorded",
+        "head_sha": received.event.head_sha,
+        "superseded": received.superseded,
+        "run_id": received.run_id,
+        "analysis": analysis,
+    }))
 }
 
 fn accepted(body: serde_json::Value) -> Response {

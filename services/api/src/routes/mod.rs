@@ -39,6 +39,10 @@ pub fn router(state: AppState) -> Router {
         .route("/repositories/{id}/runs", get(runs::list))
         .route("/repositories/{id}/runs/{run_id}", get(runs::show))
         .route(
+            "/repositories/{id}/runs/{run_id}/analyze",
+            post(runs::analyze),
+        )
+        .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),
         )
@@ -398,8 +402,28 @@ mod tests {
     #[tokio::test]
     async fn pull_request_events_are_verified_deduplicated_and_superseded() {
         use crate::webhook::tests::{payload, sign};
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
 
-        let (_github, app) = mock_github().await;
+        let (github, app) = mock_github().await;
+        // GitHub already shows the second commit, so the first run's files
+        // can't be evidence for it; the second run's can.
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/pulls/3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({ "changed_files": 2, "head": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } }),
+            ))
+            .mount(&github)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/pulls/3/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "filename": "db/migrations/0002_orders.sql", "status": "added", "additions": 12, "deletions": 0 },
+                { "filename": "src/app.ts", "status": "modified", "additions": 3, "deletions": 1 }
+            ])))
+            .mount(&github)
+            .await;
         let session = install(&app).await;
         let deliver =
             |id: &'static str, event: &'static str, body: Vec<u8>, signature: Option<String>| {
@@ -451,6 +475,7 @@ mod tests {
             (opened["status"].as_str(), opened["head_sha"].as_str()),
             (Some("recorded"), Some(A))
         );
+        assert_eq!(opened["analysis"], "failed");
 
         // The same delivery again is acknowledged, not applied twice.
         let again =
@@ -461,9 +486,82 @@ mod tests {
             json_body(deliver("d-2", "pull_request", payload("synchronize", 3, B), None).await)
                 .await;
         assert_eq!(pushed["superseded"], A);
+        assert_eq!(pushed["analysis"], "analyzed");
         let labeled =
             json_body(deliver("d-3", "pull_request", payload("labeled", 3, B), None).await).await;
         assert_eq!(labeled["status"], "ignored");
+
+        // Each new head commit is a run; the one it replaced is superseded.
+        let runs = json_body(get(app.clone(), "/repositories/7/runs", Some(&session)).await).await;
+        let runs = runs["runs"].as_array().unwrap().clone();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            (runs[0]["head_sha"].as_str(), runs[0]["status"].as_str()),
+            (Some(B), Some("analyzed"))
+        );
+        assert_eq!(
+            (runs[1]["status"].as_str(), &runs[1]["superseded_by"]),
+            (Some("superseded"), &runs[0]["id"])
+        );
+        let analysis = &runs[0]["analysis"];
+        assert_eq!(
+            analysis["conditions"][0]["condition"],
+            "database_schema_changed"
+        );
+        assert_eq!(
+            analysis["conditions"][0]["files"][0],
+            "db/migrations/0002_orders.sql"
+        );
+        assert_eq!(
+            (
+                analysis["total_files"].as_u64(),
+                analysis["additions"].as_u64()
+            ),
+            (Some(2), Some(15))
+        );
+        // The first run's failure says why, and supersession still won.
+        assert!(
+            runs[1]["analysis_error"]
+                .as_str()
+                .unwrap()
+                .contains("moved to bbbbbbb")
+        );
+        let id = runs[0]["id"].as_str().unwrap();
+        let one = json_body(
+            get(
+                app.clone(),
+                &format!("/repositories/7/runs/{id}"),
+                Some(&session),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(one["run"]["number"], 3);
+        // Analyzing again leaves a superseded run alone.
+        let old_id = runs[1]["id"].as_str().unwrap();
+        let retry = post(
+            &app,
+            &format!("/repositories/7/runs/{old_id}/analyze"),
+            &session,
+            json!({}),
+        )
+        .await;
+        assert_eq!(json_body(retry).await["run"]["status"], "superseded");
+        let missing = get(
+            app.clone(),
+            "/repositories/7/runs/0000000000000-abcdef0",
+            Some(&session),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let odd = get(app.clone(), "/repositories/7/runs/..%2Fx", Some(&session)).await;
+        assert_eq!(odd.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(app.clone(), "/repositories/8/runs", Some(&session))
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
 
         let after =
             json_body(get(app.clone(), "/repositories/7/events", Some(&session)).await).await;

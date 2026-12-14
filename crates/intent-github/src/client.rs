@@ -11,6 +11,8 @@ const PER_PAGE: usize = 100;
 const VARIABLES_PER_PAGE: usize = 30;
 /// Upper bound on pages fetched for one list, so a huge account can't stall a request.
 const MAX_PAGES: usize = 10;
+/// GitHub's largest page for pull request files.
+const FILES_PER_PAGE: usize = 100;
 /// Largest file `read_text_file` accepts.
 const MAX_TEXT_FILE_BYTES: usize = 64 * 1024;
 
@@ -193,6 +195,68 @@ impl GitHubClient {
             .await
     }
 
+    /// An installation token that can only read one repository's pull
+    /// requests. GitHub refuses it (422) until the app has that permission.
+    pub async fn pull_request_token(
+        &self,
+        config: &GitHubAppConfig,
+        installation_id: u64,
+        repository_id: u64,
+    ) -> Result<InstallationToken, GitHubError> {
+        let permissions = serde_json::json!({ "pull_requests": "read" });
+        self.repository_token(config, installation_id, repository_id, permissions)
+            .await
+    }
+
+    /// The pull request's current head commit and its changed files, at most
+    /// `limit` of them (GitHub itself stops at 3000). `changed_files` is
+    /// GitHub's total, so a cut-off list can be reported as such.
+    pub async fn pull_request_files(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        number: u64,
+        limit: usize,
+    ) -> Result<PullRequestFiles, GitHubError> {
+        #[derive(Deserialize)]
+        struct Pull {
+            changed_files: u64,
+            head: Head,
+        }
+        #[derive(Deserialize)]
+        struct Head {
+            sha: String,
+        }
+
+        let (owner, name) = split_full_name(full_name)?;
+        let path = format!("repos/{owner}/{name}/pulls/{number}");
+        let Pull {
+            changed_files,
+            head,
+        } = self.get(&token.0, &path, 1, 1).await?;
+        let files_path = format!("{path}/files");
+        let mut files: Vec<PullRequestFile> = Vec::new();
+        let wanted = limit.min(changed_files as usize);
+        let mut page = 1;
+        while files.len() < wanted {
+            let batch: Vec<PullRequestFile> = self
+                .get(&token.0, &files_path, page, FILES_PER_PAGE)
+                .await?;
+            let count = batch.len();
+            files.extend(batch);
+            if count < FILES_PER_PAGE {
+                break;
+            }
+            page += 1;
+        }
+        files.truncate(limit);
+        Ok(PullRequestFiles {
+            head_sha: head.sha,
+            changed_files,
+            files,
+        })
+    }
+
     async fn repository_token(
         &self,
         config: &GitHubAppConfig,
@@ -240,15 +304,7 @@ impl GitHubClient {
             variables: Vec<RepositoryVariable>,
         }
 
-        let (owner, name) = full_name
-            .split_once('/')
-            .ok_or_else(|| GitHubError::InvalidRepositoryName(full_name.to_owned()))?;
-        if [owner, name]
-            .iter()
-            .any(|part| part.is_empty() || part.contains(['/', '?', '#', '%']) || *part == "..")
-        {
-            return Err(GitHubError::InvalidRepositoryName(full_name.to_owned()));
-        }
+        let (owner, name) = split_full_name(full_name)?;
         let path = format!("repos/{owner}/{name}/actions/variables");
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
@@ -398,4 +454,36 @@ impl GitHubClient {
         }
         Ok(response.json().await?)
     }
+}
+
+/// `owner/name`, refusing anything that could change the request path.
+fn split_full_name(full_name: &str) -> Result<(&str, &str), GitHubError> {
+    let (owner, name) = full_name
+        .split_once('/')
+        .ok_or_else(|| GitHubError::InvalidRepositoryName(full_name.to_owned()))?;
+    if [owner, name]
+        .iter()
+        .any(|part| part.is_empty() || part.contains(['/', '?', '#', '%']) || *part == "..")
+    {
+        return Err(GitHubError::InvalidRepositoryName(full_name.to_owned()));
+    }
+    Ok((owner, name))
+}
+
+/// One entry of `GET /repos/{o}/{n}/pulls/{number}/files`, without the patch.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PullRequestFile {
+    pub filename: String,
+    pub status: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub previous_filename: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullRequestFiles {
+    /// The pull request's head commit when the list was read.
+    pub head_sha: String,
+    pub changed_files: u64,
+    pub files: Vec<PullRequestFile>,
 }

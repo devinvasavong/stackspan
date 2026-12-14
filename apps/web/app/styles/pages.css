@@ -262,3 +262,14 @@
 .detail-list dt { color: var(--color-text-secondary); }
 .detail-list dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 520px) { .detail-list { grid-template-columns: minmax(0, 1fr); } .detail-list dd { margin-block-end: var(--space-2); } }
+
+/* Change analysis */
+.analysis { display: grid; gap: var(--space-4); }
+.analysis-totals { margin: 0; }
+.diff-add { color: var(--color-success-text); font-variant-numeric: tabular-nums; }
+.diff-del { color: var(--color-danger-text); font-variant-numeric: tabular-nums; }
+.analysis-conditions { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
+.analysis-condition-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.analysis-evidence { display: grid; gap: var(--space-1); margin: var(--space-2) 0 0; padding-inline-start: var(--space-4); }
+.analysis-evidence a { overflow-wrap: anywhere; font-size: 0.9em; }
+.analysis-path { overflow-wrap: anywhere; font-size: 0.9em; }

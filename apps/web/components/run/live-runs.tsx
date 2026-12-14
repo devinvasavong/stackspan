@@ -8,14 +8,18 @@ import { PageHeader } from "../ui/page-header";
 import { ConnectFirst, LoadError, TableSkeleton } from "../ui/live-states";
 import { Status } from "../ui/status";
 
-export const runState: Record<LiveRun["status"], { label: string; tone: "pending" | "neutral" }> = {
+export const runState: Record<LiveRun["status"], { label: string; tone: "pending" | "neutral" | "success" | "danger" }> = {
   queued: { label: "Queued", tone: "pending" },
+  analyzed: { label: "Analyzed", tone: "pending" },
+  analysis_failed: { label: "Analysis failed", tone: "danger" },
   superseded: { label: "Superseded", tone: "neutral" },
 };
 
 const filters: { key: string; label: string; status?: LiveRun["status"] }[] = [
   { key: "all", label: "All" },
   { key: "queued", label: "Queued", status: "queued" },
+  { key: "analyzed", label: "Analyzed", status: "analyzed" },
+  { key: "failed", label: "Failed", status: "analysis_failed" },
   { key: "superseded", label: "Superseded", status: "superseded" },
 ];
 

@@ -37,6 +37,10 @@ pub struct PullRequestEvent {
     pub head_sha: String,
     pub head_ref: String,
     pub sender: String,
+    /// The GitHub App installation that sent it; tokens for analysis come
+    /// from it. 0 for events saved before this was recorded.
+    #[serde(default)]
+    pub installation_id: u64,
 }
 
 /// What a `pull_request` delivery means for Intent.
@@ -57,6 +61,11 @@ struct Payload {
     pull_request: PullRequest,
     repository: Repository,
     sender: Login,
+    installation: Option<Installation>,
+}
+#[derive(Deserialize)]
+struct Installation {
+    id: u64,
 }
 #[derive(Deserialize)]
 struct PullRequest {
@@ -100,6 +109,7 @@ pub fn parse_pull_request(body: &[u8]) -> Option<PullRequestDelivery> {
         head_sha: sha.to_ascii_lowercase(),
         head_ref: payload.pull_request.head.branch,
         sender: payload.sender.login,
+        installation_id: payload.installation.map_or(0, |i| i.id),
     })))
 }
 
@@ -123,7 +133,7 @@ pub(crate) mod tests {
             "pull_request": { "number": number, "title": "Add search", "head": { "sha": sha, "ref": "feature/search" } },
             "repository": { "id": 7, "full_name": "octo/app" },
             "sender": { "login": "octo" },
-            "installation": { "id": 1 }
+            "installation": { "id": 42 }
         }))
         .unwrap()
     }

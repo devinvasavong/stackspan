@@ -22,6 +22,7 @@ use intent_core::release_policy::{PolicyDocument, ValidatedPolicy};
 use serde::{Deserialize, Serialize};
 
 use crate::webhook::PullRequestEvent;
+use intent_core::change_analysis::ChangeAnalysis;
 
 /// One saved version. Never changed after it is created.
 ///
@@ -207,6 +208,9 @@ pub struct ReceivedEvent {
     pub superseded: Option<String>,
     /// The run for `event.head_sha`: new, or the existing one for that commit.
     pub run_id: String,
+    /// Whether this event created `run_id` (and so needs an analysis).
+    #[serde(skip)]
+    pub new_run: bool,
 }
 
 /// Most runs one list returns.
@@ -215,8 +219,12 @@ pub const RUN_PAGE: usize = 50;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
-    /// Waiting for change analysis (FR-03), which comes next.
+    /// Waiting for change analysis (FR-03).
     Queued,
+    /// Change analysis finished; waiting for a plan (FR-05).
+    Analyzed,
+    /// Change analysis couldn't run; `analysis_error` says why. Can be retried.
+    AnalysisFailed,
     /// A newer commit on the same pull request replaced this one.
     Superseded,
 }
@@ -240,6 +248,12 @@ pub struct StoredRun {
     /// Seconds since 1970.
     pub created_at: u64,
     pub superseded_by: Option<String>,
+    #[serde(default)]
+    pub installation_id: u64,
+    #[serde(default)]
+    pub analysis: Option<ChangeAnalysis>,
+    #[serde(default)]
+    pub analysis_error: Option<String>,
 }
 
 impl StoredRun {
@@ -257,6 +271,9 @@ impl StoredRun {
             status: RunState::Queued,
             created_at,
             superseded_by: None,
+            installation_id: event.installation_id,
+            analysis: None,
+            analysis_error: None,
         }
     }
 }
@@ -313,6 +330,32 @@ impl Store {
                 Ok(list)
             }
             Self::DynamoDb(store) => store.runs(repository_id).await,
+        }
+    }
+
+    /// Saves an analysis outcome on a run that is still waiting for one.
+    /// A superseded run is returned unchanged. `None` when there's no such run.
+    pub async fn finish_analysis(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        outcome: Result<ChangeAnalysis, String>,
+    ) -> Result<Option<StoredRun>, StoreError> {
+        match self {
+            Self::Memory(store) => {
+                let mut runs = store.runs.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(run) = runs
+                    .get_mut(&repository_id)
+                    .and_then(|list| list.iter_mut().find(|run| run.id == run_id))
+                else {
+                    return Ok(None);
+                };
+                if ANALYZABLE.contains(&run.status) {
+                    apply_analysis(run, &outcome);
+                }
+                Ok(Some(run.clone()))
+            }
+            Self::DynamoDb(store) => store.finish_analysis(repository_id, run_id, &outcome).await,
         }
     }
 
@@ -383,8 +426,8 @@ impl MemoryStore {
         let key = (event.repository_id, event.number);
         let previous = heads.get(&key).cloned();
         let received_at = now();
-        let (run_id, superseded) = match previous {
-            Some((sha, run_id)) if sha == event.head_sha => (run_id, None),
+        let (run_id, superseded, new_run) = match previous {
+            Some((sha, run_id)) if sha == event.head_sha => (run_id, None, false),
             previous => {
                 let run = StoredRun::start(&event, received_at);
                 let list = runs.entry(event.repository_id).or_default();
@@ -396,7 +439,7 @@ impl MemoryStore {
                 }
                 heads.insert(key, (event.head_sha.clone(), run.id.clone()));
                 list.push(run.clone());
-                (run.id, previous.map(|(sha, _)| sha))
+                (run.id, previous.map(|(sha, _)| sha), true)
             }
         };
         let received = ReceivedEvent {
@@ -404,6 +447,7 @@ impl MemoryStore {
             received_at,
             superseded,
             run_id,
+            new_run,
         };
         self.events
             .lock()
@@ -877,8 +921,8 @@ impl DynamoStore {
         let (previous_sha, previous_run) = (text("head_sha"), text("run_id"));
         let received_at = now();
 
-        let (run_id, superseded) = match (&previous_sha, &previous_run) {
-            (Some(sha), Some(run_id)) if *sha == event.head_sha => (run_id.clone(), None),
+        let (run_id, superseded, new_run) = match (&previous_sha, &previous_run) {
+            (Some(sha), Some(run_id)) if *sha == event.head_sha => (run_id.clone(), None, false),
             _ => {
                 let run = StoredRun::start(event, received_at);
                 self.put_run(&run, true).await?;
@@ -900,7 +944,7 @@ impl DynamoStore {
                     old.superseded_by = Some(run.id.clone());
                     self.put_run(&old, false).await?;
                 }
-                (run.id, previous_sha)
+                (run.id, previous_sha, true)
             }
         };
 
@@ -909,6 +953,7 @@ impl DynamoStore {
             received_at,
             superseded,
             run_id,
+            new_run,
         };
         let json = serde_json::to_string(&received.event).map_err(|_| StoreError::Unavailable)?;
         let mut put = self
@@ -933,8 +978,16 @@ impl DynamoStore {
         Ok(received)
     }
 
-    /// Writes a run as JSON under `RUN#<id>`. `new` refuses to overwrite one.
+    /// Writes a run as JSON under `RUN#<id>`, with its status alongside so
+    /// writes can be conditional. `new` refuses to overwrite one.
     async fn put_run(&self, run: &StoredRun, new: bool) -> Result<(), StoreError> {
+        self.put_run_if(run, if new { Expect::New } else { Expect::Any })
+            .await
+            .map(|_| ())
+    }
+
+    /// `Ok(false)` when the stored run didn't match `expect`.
+    async fn put_run_if(&self, run: &StoredRun, expect: Expect) -> Result<bool, StoreError> {
         let json = serde_json::to_string(run).map_err(|_| StoreError::Unavailable)?;
         let mut put = self
             .client
@@ -943,14 +996,58 @@ impl DynamoStore {
             .item("pk", partition_key(run.repository_id))
             .item("sk", AttributeValue::S(format!("RUN#{}", run.id)))
             .item("entity", AttributeValue::S("run".into()))
-            .item("run", AttributeValue::S(json));
-        if new {
-            put = put.condition_expression("attribute_not_exists(pk)");
+            .item("run", AttributeValue::S(json))
+            .item(
+                "run_status",
+                AttributeValue::S(status_name(run.status).into()),
+            );
+        put = match expect {
+            Expect::New => put.condition_expression("attribute_not_exists(pk)"),
+            Expect::Status(statuses) => {
+                let mut expression = Vec::new();
+                for (i, status) in statuses.iter().enumerate() {
+                    expression.push(format!("run_status = :s{i}"));
+                    put = put.expression_attribute_values(
+                        format!(":s{i}"),
+                        AttributeValue::S(status_name(*status).into()),
+                    );
+                }
+                put.condition_expression(expression.join(" OR "))
+            }
+            Expect::Any => put,
+        };
+        match put.send().await {
+            Ok(_) => Ok(true),
+            Err(err)
+                if err
+                    .as_service_error()
+                    .is_some_and(|e| e.is_conditional_check_failed_exception()) =>
+            {
+                Ok(false)
+            }
+            Err(err) => Err(unavailable("save a run", &err)),
         }
-        put.send()
-            .await
-            .map_err(|err| unavailable("save a run", &err))?;
-        Ok(())
+    }
+
+    async fn finish_analysis(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        outcome: &Result<ChangeAnalysis, String>,
+    ) -> Result<Option<StoredRun>, StoreError> {
+        let Some(mut run) = self.run(repository_id, run_id).await? else {
+            return Ok(None);
+        };
+        if !ANALYZABLE.contains(&run.status) {
+            return Ok(Some(run));
+        }
+        apply_analysis(&mut run, outcome);
+        if self.put_run_if(&run, Expect::Status(ANALYZABLE)).await? {
+            Ok(Some(run))
+        } else {
+            // Superseded meanwhile: keep what is stored.
+            self.run(repository_id, run_id).await
+        }
     }
 
     async fn runs(&self, repository_id: u64) -> Result<Vec<StoredRun>, StoreError> {
@@ -1039,12 +1136,45 @@ impl DynamoStore {
                 received_at: item.get("received_at")?.as_n().ok()?.parse().ok()?,
                 superseded: text("superseded").cloned(),
                 run_id: text("run_id")?.clone(),
+                new_run: false,
             })
         })();
         parsed.map(Some).ok_or_else(|| {
             eprintln!("DynamoDB: unreadable last event for repository {repository_id}");
             StoreError::Unavailable
         })
+    }
+}
+
+enum Expect {
+    New,
+    Status(&'static [RunState]),
+    Any,
+}
+
+/// Statuses an analysis may replace: a superseded run stays superseded.
+const ANALYZABLE: &[RunState] = &[RunState::Queued, RunState::AnalysisFailed];
+
+fn status_name(status: RunState) -> &'static str {
+    match status {
+        RunState::Queued => "queued",
+        RunState::Analyzed => "analyzed",
+        RunState::AnalysisFailed => "analysis_failed",
+        RunState::Superseded => "superseded",
+    }
+}
+
+fn apply_analysis(run: &mut StoredRun, outcome: &Result<ChangeAnalysis, String>) {
+    match outcome {
+        Ok(analysis) => {
+            run.status = RunState::Analyzed;
+            run.analysis = Some(analysis.clone());
+            run.analysis_error = None;
+        }
+        Err(message) => {
+            run.status = RunState::AnalysisFailed;
+            run.analysis_error = Some(message.clone());
+        }
     }
 }
 
@@ -1114,6 +1244,7 @@ mod tests {
             head_sha: sha.into(),
             head_ref: "f".into(),
             sender: "octo".into(),
+            installation_id: 1,
         };
         let first_head = store
             .record_pull_request(event(&"a".repeat(40)))
@@ -1156,6 +1287,42 @@ mod tests {
         );
         assert!(is_run_id(&first_head.run_id));
         assert!(!is_run_id("../RUN#x") && !is_run_id("0000000000000-ABCDEF0"));
+        // An analysis lands on the current run, never on a superseded one.
+        let analysis = intent_core::change_analysis::analyze(&[], 0);
+        let done = store
+            .finish_analysis(repo, &second_head.run_id, Ok(analysis.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (done.status, done.analysis.as_ref()),
+            (RunState::Analyzed, Some(&analysis))
+        );
+        assert_eq!(
+            store
+                .run(repo, &second_head.run_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            RunState::Analyzed
+        );
+        let old = store
+            .finish_analysis(repo, &first_head.run_id, Err("late".into()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (old.status, old.analysis_error),
+            (RunState::Superseded, None)
+        );
+        assert!(
+            store
+                .finish_analysis(repo, "0000000000000-abcdef0", Err("x".into()))
+                .await
+                .unwrap()
+                .is_none()
+        );
         let last = store.last_event(repo).await.unwrap().unwrap();
         assert_eq!(
             (last.event.head_sha, last.superseded, last.run_id),
