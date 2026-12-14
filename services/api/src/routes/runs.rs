@@ -11,6 +11,7 @@ use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
 use crate::analysis::analyze_run;
+use crate::planner::plan_and_save;
 use crate::store::{RunState, is_run_id};
 
 pub async fn list(
@@ -91,6 +92,33 @@ pub async fn analyze(
     {
         Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
         Ok(None) => not_found(),
+        Err(_) => storage_unavailable(),
+    }
+}
+
+/// `POST /repositories/{id}/runs/{run_id}/plan`: plans an analyzed run now.
+pub async fn plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repository_id, run_id)): Path<(u64, String)>,
+) -> Response {
+    if let Err(response) = authorize(&state, &headers, repository_id) {
+        return response;
+    }
+    if !is_run_id(&run_id) {
+        return error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "There's no run with that id in this repository.",
+        );
+    }
+    match plan_and_save(&state, repository_id, &run_id).await {
+        Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
+        Ok(None) => error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "There's no run with that id in this repository.",
+        ),
         Err(_) => storage_unavailable(),
     }
 }

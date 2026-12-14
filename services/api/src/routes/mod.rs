@@ -42,6 +42,7 @@ pub fn router(state: AppState) -> Router {
             "/repositories/{id}/runs/{run_id}/analyze",
             post(runs::analyze),
         )
+        .route("/repositories/{id}/runs/{run_id}/plan", post(runs::plan))
         .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),
@@ -122,6 +123,7 @@ mod tests {
             store: Default::default(),
             web_origin: HeaderValue::from_static("http://localhost:3000"),
             webhook_secret: Some(WEBHOOK_SECRET.to_vec()),
+            planner: None,
         })))
     }
 
@@ -486,7 +488,7 @@ mod tests {
             json_body(deliver("d-2", "pull_request", payload("synchronize", 3, B), None).await)
                 .await;
         assert_eq!(pushed["superseded"], A);
-        assert_eq!(pushed["analysis"], "analyzed");
+        assert_eq!(pushed["analysis"], "planned");
         let labeled =
             json_body(deliver("d-3", "pull_request", payload("labeled", 3, B), None).await).await;
         assert_eq!(labeled["status"], "ignored");
@@ -497,7 +499,7 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(
             (runs[0]["head_sha"].as_str(), runs[0]["status"].as_str()),
-            (Some(B), Some("analyzed"))
+            (Some(B), Some("planned"))
         );
         assert_eq!(
             (runs[1]["status"].as_str(), &runs[1]["superseded_by"]),
@@ -526,6 +528,45 @@ mod tests {
                 .unwrap()
                 .contains("moved to bbbbbbb")
         );
+        // The schema change made its checks mandatory; with no model and no
+        // saved policy, the recommended policy planned alone and says so.
+        let plan = &runs[0]["plan"];
+        let nodes: Vec<&str> = plan["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert!(
+            nodes.contains(&"migration_compatibility") && nodes.contains(&"build"),
+            "{nodes:?}"
+        );
+        let migration = plan["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "migration_compatibility")
+            .unwrap();
+        assert_eq!(migration["origin"]["condition"], "database_schema_changed");
+        assert_eq!(plan["planner"], "policy");
+        assert!(
+            plan["corrections"][0]
+                .as_str()
+                .unwrap()
+                .contains("No policy version is saved")
+        );
+        // Planning again changes nothing: the run is already planned.
+        let again = post(
+            &app,
+            &format!(
+                "/repositories/7/runs/{}/plan",
+                runs[0]["id"].as_str().unwrap()
+            ),
+            &session,
+            json!({}),
+        )
+        .await;
+        assert_eq!(json_body(again).await["run"]["plan"], *plan);
         let id = runs[0]["id"].as_str().unwrap();
         let one = json_body(
             get(

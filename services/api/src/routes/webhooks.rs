@@ -11,6 +11,7 @@ use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
 use crate::analysis::analyze_run;
+use crate::planner::plan_and_save;
 use crate::webhook::{PullRequestDelivery, parse_pull_request, signature_matches};
 
 /// Verifies, deduplicates and applies one delivery. Anything GitHub should not
@@ -95,6 +96,7 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
         } else {
             "failed"
         };
+        let analyzed = outcome.is_ok();
         if state
             .store
             .finish_analysis(run.repository_id, &run.id, outcome)
@@ -102,6 +104,23 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
             .is_err()
         {
             analysis = "not_saved";
+        } else if analyzed {
+            // Policy-only planning is instant, so it happens now. A model call
+            // can take seconds: it runs after GitHub gets its answer.
+            if state.planner.is_some() {
+                let state = state.clone();
+                let (repository_id, run_id) = (run.repository_id, run.id.clone());
+                tokio::spawn(async move {
+                    if plan_and_save(&state, repository_id, &run_id).await.is_err() {
+                        eprintln!("planning run {run_id} failed to save");
+                    }
+                });
+            } else if plan_and_save(&state, run.repository_id, &run.id)
+                .await
+                .is_ok()
+            {
+                analysis = "planned";
+            }
         }
     }
     accepted(json!({

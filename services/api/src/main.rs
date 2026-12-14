@@ -6,6 +6,7 @@
 
 mod analysis;
 mod onboarding;
+mod planner;
 mod routes;
 mod session;
 mod store;
@@ -37,6 +38,8 @@ pub struct Inner {
     /// Signs GitHub webhook deliveries (`GITHUB_WEBHOOK_SECRET`). `None` makes
     /// the webhook route answer 503, so unsigned events are never accepted.
     pub webhook_secret: Option<Vec<u8>>,
+    /// Bedrock, when `BEDROCK_MODEL_ID` is set; plans come from the policy alone otherwise.
+    pub planner: Option<planner::Planner>,
 }
 
 pub struct GitHub {
@@ -89,6 +92,7 @@ async fn main() -> Result<(), lambda_http::Error> {
             .ok()
             .filter(|secret| !secret.is_empty())
             .map(String::into_bytes),
+        planner: planner::Planner::from_env().await,
     }));
     let app = routes::router(state);
 

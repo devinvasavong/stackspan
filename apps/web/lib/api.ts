@@ -110,11 +110,29 @@ export type LiveRun = {
   head_ref: string;
   sender: string;
   trigger: string;
-  status: "queued" | "analyzed" | "analysis_failed" | "superseded";
+  status: "queued" | "analyzed" | "analysis_failed" | "planned" | "superseded";
   created_at: number;
   superseded_by: string | null;
   analysis: ChangeAnalysis | null;
   analysis_error: string | null;
+  plan: CompiledPlan | null;
+};
+
+/** `intent_core::plan::CompiledPlan`: what may run, after the compiler. */
+export type CompiledPlan = {
+  revision: number;
+  policy_version: number | null;
+  nodes: {
+    id: string;
+    depends_on: string[];
+    origin: { kind: "required" } | { kind: "condition"; condition: string } | { kind: "prerequisite" } | { kind: "proposed" };
+    reason: string;
+  }[];
+  summary: string;
+  planner: string;
+  corrections: string[];
+  estimated_minutes: number;
+  within_limits: boolean;
 };
 
 /** `intent_core::change_analysis::ChangeAnalysis`. */
@@ -177,6 +195,8 @@ export const api = {
   previewVariables: (repositoryId: number) => call<{ variables: VariablesCheck | null }>(`repositories/${repositoryId}/preview-target/variables`),
   session: () => call<Session>("session"),
   runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
+  planRun: (repositoryId: number, runId: string) =>
+    call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/plan`, { method: "POST", body: {} }),
   analyzeRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/analyze`, { method: "POST", body: {} }),
   run: (repositoryId: number, runId: string) =>

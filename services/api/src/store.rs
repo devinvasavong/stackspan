@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::webhook::PullRequestEvent;
 use intent_core::change_analysis::ChangeAnalysis;
+use intent_core::plan::CompiledPlan;
 
 /// One saved version. Never changed after it is created.
 ///
@@ -225,6 +226,8 @@ pub enum RunState {
     Analyzed,
     /// Change analysis couldn't run; `analysis_error` says why. Can be retried.
     AnalysisFailed,
+    /// A compiled plan is ready; dispatching it (FR-07) comes next.
+    Planned,
     /// A newer commit on the same pull request replaced this one.
     Superseded,
 }
@@ -254,6 +257,8 @@ pub struct StoredRun {
     pub analysis: Option<ChangeAnalysis>,
     #[serde(default)]
     pub analysis_error: Option<String>,
+    #[serde(default)]
+    pub plan: Option<CompiledPlan>,
 }
 
 impl StoredRun {
@@ -274,6 +279,7 @@ impl StoredRun {
             installation_id: event.installation_id,
             analysis: None,
             analysis_error: None,
+            plan: None,
         }
     }
 }
@@ -356,6 +362,33 @@ impl Store {
                 Ok(Some(run.clone()))
             }
             Self::DynamoDb(store) => store.finish_analysis(repository_id, run_id, &outcome).await,
+        }
+    }
+
+    /// Saves a plan on a run that is analyzed and not yet planned. Any other
+    /// run (superseded, already planned) is returned unchanged.
+    pub async fn finish_plan(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        plan: CompiledPlan,
+    ) -> Result<Option<StoredRun>, StoreError> {
+        match self {
+            Self::Memory(store) => {
+                let mut runs = store.runs.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(run) = runs
+                    .get_mut(&repository_id)
+                    .and_then(|list| list.iter_mut().find(|run| run.id == run_id))
+                else {
+                    return Ok(None);
+                };
+                if PLANNABLE.contains(&run.status) {
+                    run.status = RunState::Planned;
+                    run.plan = Some(plan);
+                }
+                Ok(Some(run.clone()))
+            }
+            Self::DynamoDb(store) => store.finish_plan(repository_id, run_id, &plan).await,
         }
     }
 
@@ -1050,6 +1083,27 @@ impl DynamoStore {
         }
     }
 
+    async fn finish_plan(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        plan: &CompiledPlan,
+    ) -> Result<Option<StoredRun>, StoreError> {
+        let Some(mut run) = self.run(repository_id, run_id).await? else {
+            return Ok(None);
+        };
+        if !PLANNABLE.contains(&run.status) {
+            return Ok(Some(run));
+        }
+        run.status = RunState::Planned;
+        run.plan = Some(plan.clone());
+        if self.put_run_if(&run, Expect::Status(PLANNABLE)).await? {
+            Ok(Some(run))
+        } else {
+            self.run(repository_id, run_id).await
+        }
+    }
+
     async fn runs(&self, repository_id: u64) -> Result<Vec<StoredRun>, StoreError> {
         match self.runs_once(repository_id).await {
             Err(StoreError::Unavailable) if self.recreated_table().await => {
@@ -1146,6 +1200,9 @@ impl DynamoStore {
     }
 }
 
+/// A plan replaces only an analyzed run's wait: never a superseded run.
+const PLANNABLE: &[RunState] = &[RunState::Analyzed];
+
 enum Expect {
     New,
     Status(&'static [RunState]),
@@ -1161,6 +1218,7 @@ fn status_name(status: RunState) -> &'static str {
         RunState::Analyzed => "analyzed",
         RunState::AnalysisFailed => "analysis_failed",
         RunState::Superseded => "superseded",
+        RunState::Planned => "planned",
     }
 }
 
@@ -1323,6 +1381,41 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let starter = intent_core::release_policy::PolicyDocument::starter();
+        let plan = intent_core::plan::compile(
+            &intent_core::plan::PlanContext {
+                policy: &starter,
+                policy_version: None,
+                triggered: &[],
+                revision: 1,
+            },
+            None,
+            "policy",
+        );
+        let planned = store
+            .finish_plan(repo, &second_head.run_id, plan.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (planned.status, planned.plan.as_ref()),
+            (RunState::Planned, Some(&plan))
+        );
+        assert_eq!(
+            store
+                .run(repo, &second_head.run_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .plan,
+            Some(plan.clone())
+        );
+        let refused = store
+            .finish_plan(repo, &first_head.run_id, plan)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((refused.status, refused.plan), (RunState::Superseded, None));
         let last = store.last_event(repo).await.unwrap().unwrap();
         assert_eq!(
             (last.event.head_sha, last.superseded, last.run_id),

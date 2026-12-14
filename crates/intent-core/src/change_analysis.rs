@@ -252,6 +252,23 @@ pub fn analyze(files: &[ChangedFile], total_files: u64) -> ChangeAnalysis {
     }
 }
 
+impl ChangeAnalysis {
+    /// Conditions the plan must honor. When some files weren't read, every
+    /// condition applies: an unseen file could trigger any of them.
+    pub fn triggered(&self) -> Vec<String> {
+        if self.total_files > self.files.len() as u64 {
+            return crate::release_policy::CONDITIONS
+                .iter()
+                .map(|c| (*c).to_string())
+                .collect();
+        }
+        self.conditions
+            .iter()
+            .map(|c| c.condition.clone())
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +359,11 @@ mod tests {
         );
         let text = analysis.uncertainty.join(" | ");
         assert!(text.contains("Only 4 of 450"), "{text}");
+        // Unread files could trigger anything, so every condition applies.
+        assert_eq!(
+            analysis.triggered().len(),
+            crate::release_policy::CONDITIONS.len()
+        );
         assert!(text.contains(".github/workflows/intent-ci.yml"), "{text}");
         assert!(text.contains("migration was deleted"), "{text}");
         assert!(

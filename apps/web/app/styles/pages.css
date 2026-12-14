@@ -273,3 +273,17 @@
 .analysis-evidence { display: grid; gap: var(--space-1); margin: var(--space-2) 0 0; padding-inline-start: var(--space-4); }
 .analysis-evidence a { overflow-wrap: anywhere; font-size: 0.9em; }
 .analysis-path { overflow-wrap: anywhere; font-size: 0.9em; }
+
+/* Plan / execution graph */
+.plan { display: grid; gap: var(--space-4); }
+.plan-summary { margin: 0; }
+.plan-meta { margin: calc(var(--space-3) * -1) 0 0; font-size: var(--text-sm); }
+.plan-stages { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); gap: var(--space-4); margin: 0; padding: 0 0 var(--space-2); list-style: none; overflow-x: auto; }
+.plan-stage { display: grid; align-content: start; gap: var(--space-2); }
+.plan-stage-label { color: var(--color-text-secondary); font-size: var(--text-sm); font-weight: 500; }
+.plan-nodes { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.plan-node { display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-surface); }
+.plan-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.plan-node-name { font-weight: 500; }
+.plan-node-reason, .plan-node-deps { margin: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
+@media (max-width: 640px) { .plan-stages { grid-auto-flow: row; grid-auto-columns: auto; } }
