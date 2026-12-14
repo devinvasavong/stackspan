@@ -5,8 +5,9 @@ Intent is an evidence-led release control plane: it proposes and adapts CI plans
 ## What is here
 
 - `apps/web` — Next.js dashboard design preview. Its run and audit information is illustrative, not connected to a repository or AWS.
-- `crates/intent-core` — Rust domain logic, starting with a fail-closed required-check evaluator.
-- `services/api` — Rust Lambda HTTP entry point with a health route.
+- `crates/intent-core` — Rust domain logic: a fail-closed required-check evaluator and the onboarding template rules.
+- `crates/intent-github` — Rust GitHub App client: install URL, CSRF state, user verification and repository scope. No server or AWS code.
+- `services/api` — Rust HTTP API (axum). Runs on Lambda behind API Gateway, or locally on port 8787. Routes: `GET /health`, `GET /github/install`, `GET /github/setup`, `GET /github/templates`.
 - `infra/terraform` — AWS foundation for Amplify Hosting, API Gateway, Lambda, DynamoDB, S3 evidence storage, IAM, and CloudWatch logs.
 - `infra/local` — Docker setup for the AWS Emulator, with AWS telemetry disabled.
 
@@ -41,6 +42,31 @@ npx --yes pnpm@10.32.1 dev
 ```
 
 Open <http://localhost:3000>. The API Lambda is deployed through API Gateway; its `GET /health` route is the only implemented endpoint at this stage.
+
+## Connect GitHub locally (onboarding steps 1 and 2)
+
+The API installs a GitHub App on one repository and verifies the install. You need your own GitHub App for development:
+
+1. On GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**.
+2. Set **Homepage URL** to `http://localhost:3000` and **Callback URL** to `http://localhost:8787/github/setup`.
+3. Turn on **Request user authorization (OAuth) during installation**. GitHub then sends the user back to the callback with a code after they install.
+4. Under **Webhook**, clear **Active** for now; webhooks come in a later step.
+5. Under **Repository permissions**, set **Contents** to *Read-only*. **Metadata** is read-only by default. Add Actions and Checks permissions when dispatch is built.
+6. Create the app, then generate a client secret and a private key. The private key downloads as a `.pem` file; keep it outside the repository.
+7. Copy `services/api/.env.example` to `services/api/.env` and fill it in, including `GITHUB_APP_PRIVATE_KEY_PATH`. The `.env` file is gitignored; never commit it.
+
+Then run the API and dashboard:
+
+```sh
+cd services/api && cargo run        # http://localhost:8787
+cd apps/web && npx --yes pnpm@10.32.1 dev
+```
+
+Open <http://localhost:3000/repositories/connect> and choose **Install on GitHub**. On GitHub, choose **Only select repositories** and pick one. After the install, the API answers with the installation and a `scope.status`, which is `single` when exactly one repository is selected.
+
+With a single repository, the API also checks step 2: the app requests a token limited to that repository with read-only contents access, then looks for `.github/workflows/intent-ci.yml`, `.github/workflows/intent-preview.yml` and `intent.policy.yml` on the default branch. The answer's `templates` lists each file, whether it is present and how to fix it. After adding files, open <http://localhost:8787/github/templates> to check again; a signed session cookie remembers the repository for one hour.
+
+If the install covered all repositories or several, uninstall the app from **Settings → Applications → Installed GitHub Apps** and install it again with **Only select repositories**.
 
 ## Emulate AWS locally
 

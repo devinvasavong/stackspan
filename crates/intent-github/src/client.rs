@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use crate::app_auth::{InstallationToken, app_jwt};
 use crate::{GitHubAppConfig, GitHubError, Installation, Repository, Secret};
 
 const PER_PAGE: usize = 100;
@@ -37,9 +38,18 @@ impl GitHubClient {
     /// Both URLs should end with `/`.
     pub fn with_base_urls(api_base: Url, web_base: Url) -> Result<Self, GitHubError> {
         let mut headers = HeaderMap::new();
-        headers.insert(USER_AGENT, HeaderValue::from_static("intent-release-control"));
-        headers.insert(ACCEPT, HeaderValue::from_static("application/vnd.github+json"));
-        headers.insert("X-GitHub-Api-Version", HeaderValue::from_static("2022-11-28"));
+        headers.insert(
+            USER_AGENT,
+            HeaderValue::from_static("intent-release-control"),
+        );
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/vnd.github+json"),
+        );
+        headers.insert(
+            "X-GitHub-Api-Version",
+            HeaderValue::from_static("2022-11-28"),
+        );
         let http = reqwest::Client::builder()
             .default_headers(headers)
             .timeout(std::time::Duration::from_secs(10))
@@ -66,7 +76,10 @@ impl GitHubClient {
             Error { error: String },
         }
 
-        let url = self.web_base.join("login/oauth/access_token").expect("valid path");
+        let url = self
+            .web_base
+            .join("login/oauth/access_token")
+            .expect("valid path");
         let response = self
             .http
             .post(url)
@@ -103,9 +116,7 @@ impl GitHubClient {
         }
 
         for page in 1..=MAX_PAGES {
-            let Page { installations } = self
-                .get(token, "user/installations", page)
-                .await?;
+            let Page { installations } = self.get(&token.0, "user/installations", page).await?;
             let count = installations.len();
             if let Some(found) = installations.into_iter().find(|i| i.id == installation_id) {
                 return Ok(found);
@@ -131,7 +142,7 @@ impl GitHubClient {
         let path = format!("user/installations/{installation_id}/repositories");
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
-            let Page { repositories } = self.get(token, &path, page).await?;
+            let Page { repositories } = self.get(&token.0, &path, page).await?;
             let count = repositories.len();
             all.extend(repositories);
             if count < PER_PAGE {
@@ -141,11 +152,89 @@ impl GitHubClient {
         Ok(all)
     }
 
+    /// An installation token that can only read the contents of one repository.
+    /// Narrowing it here means a bug elsewhere can't use it on another repository
+    /// or for anything but reading.
+    pub async fn repository_read_token(
+        &self,
+        config: &GitHubAppConfig,
+        installation_id: u64,
+        repository_id: u64,
+    ) -> Result<InstallationToken, GitHubError> {
+        #[derive(Deserialize)]
+        struct TokenResponse {
+            token: String,
+        }
+
+        let jwt = app_jwt(config)?;
+        let path = format!("app/installations/{installation_id}/access_tokens");
+        let url = self.api_base.join(&path).expect("valid path");
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(jwt.expose())
+            .json(&serde_json::json!({
+                "repository_ids": [repository_id],
+                "permissions": { "contents": "read" },
+            }))
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(GitHubError::Api {
+                status: status.as_u16(),
+                endpoint: path,
+            });
+        }
+        let TokenResponse { token } = response.json().await?;
+        Ok(InstallationToken(Secret::new(token)))
+    }
+
+    /// Whether `path` is a file on `git_ref` (a branch name) of `full_name`.
+    pub async fn file_exists(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<bool, GitHubError> {
+        let (owner, name) = full_name
+            .split_once('/')
+            .ok_or_else(|| GitHubError::InvalidRepositoryName(full_name.to_owned()))?;
+        let mut url = self.api_base.clone();
+        // Each segment is escaped separately, so a path can't escape the repository.
+        url.path_segments_mut()
+            .expect("the API base URL has a path")
+            .pop_if_empty()
+            .extend(["repos", owner, name, "contents"])
+            .extend(path.split('/'));
+        url.query_pairs_mut().append_pair("ref", git_ref);
+
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(token.0.expose())
+            .send()
+            .await?;
+        match response.status().as_u16() {
+            // A directory comes back as a JSON array, a file as an object.
+            200 => {
+                let body: serde_json::Value = response.json().await?;
+                Ok(body.get("type").and_then(|t| t.as_str()) == Some("file"))
+            }
+            404 => Ok(false),
+            status => Err(GitHubError::Api {
+                status,
+                endpoint: format!("repos/{full_name}/contents/{path}"),
+            }),
+        }
+    }
+
     /// One authenticated GET of a paginated list endpoint. Generic over the
     /// response type `T`, which the caller picks.
     async fn get<T: DeserializeOwned>(
         &self,
-        token: &UserToken,
+        token: &Secret,
         path: &str,
         page: usize,
     ) -> Result<T, GitHubError> {
@@ -156,7 +245,7 @@ impl GitHubClient {
         let response = self
             .http
             .get(url)
-            .bearer_auth(token.0.expose())
+            .bearer_auth(token.expose())
             .send()
             .await?;
         let status = response.status();

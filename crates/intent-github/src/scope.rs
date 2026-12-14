@@ -21,7 +21,10 @@ pub enum RepositoryScope {
 }
 
 impl RepositoryScope {
-    pub fn from_repositories(installation: &Installation, mut repositories: Vec<Repository>) -> Self {
+    pub fn from_repositories(
+        installation: &Installation,
+        mut repositories: Vec<Repository>,
+    ) -> Self {
         let manage_url = installation.html_url.clone();
         if installation.repository_selection == RepositorySelection::All {
             return Self::AllRepositories { manage_url };
@@ -72,7 +75,12 @@ mod tests {
             &installation(RepositorySelection::Selected),
             vec![repo("shop")],
         );
-        assert_eq!(scope, RepositoryScope::Single { repository: repo("shop") });
+        assert_eq!(
+            scope,
+            RepositoryScope::Single {
+                repository: repo("shop")
+            }
+        );
     }
 
     #[test]
@@ -88,7 +96,9 @@ mod tests {
     fn several_or_zero_repositories_need_changes() {
         let selected = installation(RepositorySelection::Selected);
         let many = RepositoryScope::from_repositories(&selected, vec![repo("a"), repo("b")]);
-        assert!(matches!(many, RepositoryScope::Multiple { ref repositories, .. } if repositories.len() == 2));
+        assert!(
+            matches!(many, RepositoryScope::Multiple { ref repositories, .. } if repositories.len() == 2)
+        );
         let none = RepositoryScope::from_repositories(&selected, vec![]);
         assert!(matches!(none, RepositoryScope::Empty { .. }));
     }

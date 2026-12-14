@@ -8,6 +8,15 @@ pub enum GitHubError {
     #[error("missing configuration: {0}")]
     MissingConfig(&'static str),
 
+    #[error("the GitHub App private key could not be read; expected an RSA key in PEM format")]
+    InvalidPrivateKey,
+
+    #[error("could not sign the GitHub App token")]
+    Jwt(#[from] jsonwebtoken::errors::Error),
+
+    #[error("repository name {0:?} is not in owner/name form")]
+    InvalidRepositoryName(String),
+
     /// GitHub returns OAuth errors with a 200 status and an `error` field.
     #[error("GitHub rejected the authorization code ({0})")]
     OAuth(String),

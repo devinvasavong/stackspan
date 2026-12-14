@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusIcon } from "@/components/ui/status";
+import { apiUrl } from "@/lib/routes";
 
 export const metadata: Metadata = { title: "Connect repository" };
 
@@ -12,7 +13,7 @@ const steps = [
   { title: "Enable pull request events", body: "New pull requests and pushes start runs against the exact commit.", action: "Enable events" },
 ];
 
-// Onboarding flow (PRD §6.1). Each step will call POST /repositories and related routes.
+// Onboarding flow (PRD §6.1). Step 1 goes to GET /github/install on the Rust API.
 export default function ConnectRepositoryPage() {
   return (
     <>
@@ -28,9 +29,10 @@ export default function ConnectRepositoryPage() {
               <p>{step.body}</p>
             </div>
             {index === 0 ? (
-              <button className="button button-primary" type="button">
+              // A plain link: the API sets a state cookie and redirects to GitHub.
+              <a className="button button-primary" href={apiUrl("github/install")}>
                 {step.action}
-              </button>
+              </a>
             ) : (
               <span className="step-locked">
                 <StatusIcon tone="pending" /> Waiting

@@ -1,5 +1,7 @@
 use std::fmt;
 
+use jsonwebtoken::EncodingKey;
+
 use crate::GitHubError;
 
 /// A string that must never be printed. `{:?}` shows `[redacted]`, so a stray
@@ -24,6 +26,26 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// The GitHub App's private key, parsed once at startup. It signs the JWTs the
+/// app uses to authenticate as itself.
+#[derive(Clone)]
+pub struct AppPrivateKey(pub(crate) EncodingKey);
+
+impl AppPrivateKey {
+    /// Accepts the `.pem` file GitHub generates (PKCS#1) or a PKCS#8 key.
+    pub fn from_pem(pem: &[u8]) -> Result<Self, GitHubError> {
+        EncodingKey::from_rsa_pem(pem)
+            .map(Self)
+            .map_err(|_| GitHubError::InvalidPrivateKey)
+    }
+}
+
+impl fmt::Debug for AppPrivateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 /// Settings from the GitHub App's settings page.
 #[derive(Debug, Clone)]
 pub struct GitHubAppConfig {
@@ -31,17 +53,32 @@ pub struct GitHubAppConfig {
     pub app_slug: String,
     pub client_id: String,
     pub client_secret: Secret,
+    pub private_key: AppPrivateKey,
 }
 
 impl GitHubAppConfig {
-    /// Reads `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+    /// Reads `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and
+    /// the private key from `GITHUB_APP_PRIVATE_KEY_PATH` (a `.pem` file, for
+    /// local use) or `GITHUB_APP_PRIVATE_KEY` (the PEM text, for Lambda).
     pub fn from_env() -> Result<Self, GitHubError> {
         Ok(Self {
             app_slug: required("GITHUB_APP_SLUG")?,
             client_id: required("GITHUB_CLIENT_ID")?,
             client_secret: Secret::new(required("GITHUB_CLIENT_SECRET")?),
+            private_key: private_key_from_env()?,
         })
     }
+}
+
+fn private_key_from_env() -> Result<AppPrivateKey, GitHubError> {
+    if let Ok(path) = required("GITHUB_APP_PRIVATE_KEY_PATH") {
+        let pem = std::fs::read(&path).map_err(|_| GitHubError::InvalidPrivateKey)?;
+        return AppPrivateKey::from_pem(&pem);
+    }
+    let pem = required("GITHUB_APP_PRIVATE_KEY")
+        .map_err(|_| GitHubError::MissingConfig("GITHUB_APP_PRIVATE_KEY_PATH"))?;
+    // Single-line environment values often carry "\n" instead of real newlines.
+    AppPrivateKey::from_pem(pem.replace("\\n", "\n").as_bytes())
 }
 
 fn required(name: &'static str) -> Result<String, GitHubError> {
@@ -61,9 +98,22 @@ mod tests {
             app_slug: "intent-dev".into(),
             client_id: "Iv1.abc".into(),
             client_secret: Secret::new("super-secret-value"),
+            private_key: AppPrivateKey::from_pem(include_bytes!(
+                "../tests/fixtures/test-app-key.pem"
+            ))
+            .unwrap(),
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("super-secret-value"));
         assert!(printed.contains("[redacted]"));
+        assert!(!printed.contains("BEGIN"));
+    }
+
+    #[test]
+    fn rejects_a_key_that_is_not_pem() {
+        assert!(matches!(
+            AppPrivateKey::from_pem(b"not a key"),
+            Err(GitHubError::InvalidPrivateKey)
+        ));
     }
 }

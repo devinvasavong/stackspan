@@ -11,6 +11,7 @@
 //!    installation and lists its repositories.
 //! 5. [`RepositoryScope::from_repositories`] checks Intent got exactly one repository.
 
+mod app_auth;
 mod client;
 mod config;
 mod error;
@@ -18,8 +19,9 @@ mod install;
 mod scope;
 mod state;
 
+pub use app_auth::InstallationToken;
 pub use client::{GitHubClient, UserToken};
-pub use config::{GitHubAppConfig, Secret};
+pub use config::{AppPrivateKey, GitHubAppConfig, Secret};
 pub use error::GitHubError;
 pub use install::{SetupAction, SetupCallback, install_url};
 pub use scope::RepositoryScope;
@@ -83,7 +85,9 @@ pub async fn verify_installation(
     installation_id: u64,
 ) -> Result<VerifiedInstallation, GitHubError> {
     let token = client.exchange_code(config, code).await?;
-    let installation = client.find_user_installation(&token, installation_id).await?;
+    let installation = client
+        .find_user_installation(&token, installation_id)
+        .await?;
     let repositories = client
         .installation_repositories(&token, installation_id)
         .await?;
