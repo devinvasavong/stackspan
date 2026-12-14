@@ -62,7 +62,7 @@ resource "aws_iam_role_policy" "preview" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["amplify:StartJob", "amplify:GetJob"]
-      Resource = "arn:aws:amplify:${var.aws_region}:${data.aws_caller_identity.current.account_id}:apps/${var.preview_amplify_app_id}/branches/${var.preview_branch}/jobs/*"
+      Resource = "arn:aws:amplify:${coalesce(var.preview_aws_region, var.aws_region)}:${data.aws_caller_identity.current.account_id}:apps/${var.preview_amplify_app_id}/branches/${var.preview_branch}/jobs/*"
     }]
   })
 }

@@ -88,3 +88,9 @@ variable "preview_oidc_subject_prefix" {
     error_message = "preview_oidc_subject_prefix starts with repo:, as GitHub reports it."
   }
 }
+
+variable "preview_aws_region" {
+  description = "Region of the preview Amplify app, if it isn't aws_region. Must match the repository's INTENT_AWS_REGION variable."
+  type        = string
+  default     = ""
+}
