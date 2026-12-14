@@ -359,6 +359,63 @@ impl GitHubClient {
         Ok(page.artifacts)
     }
 
+    /// One small file from a workflow run's artifact: GitHub serves
+    /// artifacts as zip files (by redirect to storage; reqwest drops the
+    /// token when the redirect leaves GitHub's host). The artifact and the
+    /// file are both capped at `max_bytes`; anything bigger is refused.
+    pub async fn artifact_file(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        artifact_id: u64,
+        file_name: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, GitHubError> {
+        use std::io::Read;
+        let (owner, name) = split_full_name(full_name)?;
+        let path = format!("repos/{owner}/{name}/actions/artifacts/{artifact_id}/zip");
+        let url = self.api_base.join(&path).expect("valid path");
+        let mut response = self
+            .http
+            .get(url)
+            .bearer_auth(token.0.expose())
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(GitHubError::Api {
+                status: status.as_u16(),
+                endpoint: path,
+            });
+        }
+        let too_big = || GitHubError::Api {
+            status: 413,
+            endpoint: path.clone(),
+        };
+        let mut zipped = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if zipped.len() + chunk.len() > max_bytes {
+                return Err(too_big());
+            }
+            zipped.extend_from_slice(&chunk);
+        }
+        let mut archive =
+            zip::ZipArchive::new(std::io::Cursor::new(zipped)).map_err(|_| too_big())?;
+        let file = archive.by_name(file_name).map_err(|_| GitHubError::Api {
+            status: 404,
+            endpoint: format!("{path}#{file_name}"),
+        })?;
+        let mut contents = Vec::new();
+        // Read one byte past the cap to tell "exactly max" from "too big".
+        file.take(max_bytes as u64 + 1)
+            .read_to_end(&mut contents)
+            .map_err(|_| too_big())?;
+        if contents.len() > max_bytes {
+            return Err(too_big());
+        }
+        Ok(contents)
+    }
+
     async fn repository_token(
         &self,
         config: &GitHubAppConfig,

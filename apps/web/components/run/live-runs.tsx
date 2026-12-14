@@ -7,6 +7,8 @@ import { useRepository } from "@/lib/use-repository";
 import { PageHeader } from "../ui/page-header";
 import { ConnectFirst, LoadError, TableSkeleton } from "../ui/live-states";
 import { Status } from "../ui/status";
+import { IconBranch, IconCommit } from "../icons";
+import { runProgress } from "@/lib/run-format";
 import type { Tone } from "@/lib/status";
 
 export const runState: Record<LiveRun["status"], { label: string; tone: Tone }> = {
@@ -22,12 +24,10 @@ export const runState: Record<LiveRun["status"], { label: string; tone: Tone }> 
   superseded: { label: "Superseded", tone: "neutral" },
 };
 
+// Grouped by what a reader acts on: still moving, done well, needs a look.
 const filters: { key: string; label: string; statuses?: LiveRun["status"][] }[] = [
   { key: "all", label: "All" },
-  { key: "queued", label: "Queued", statuses: ["queued"] },
-  { key: "analyzed", label: "Analyzed", statuses: ["analyzed"] },
-  { key: "planned", label: "Planned", statuses: ["planned"] },
-  { key: "executing", label: "Executing", statuses: ["dispatching", "executing"] },
+  { key: "active", label: "Active", statuses: ["queued", "analyzed", "planned", "dispatching", "executing"] },
   { key: "passed", label: "Passed", statuses: ["checks_passed"] },
   { key: "failed", label: "Failed", statuses: ["analysis_failed", "dispatch_failed", "checks_failed"] },
   { key: "superseded", label: "Superseded", statuses: ["superseded"] },
@@ -71,7 +71,7 @@ export function LiveRuns({ filter }: { filter: string }) {
     <>
       <PageHeader
         title="Runs"
-        meta={<span className="mono">{state.session.repository}</span>}
+        description={`Each pull request commit in ${state.session.repository}, newest first.`}
         actions={
           <button type="button" className="button button-secondary" onClick={reload}>
             Refresh
@@ -111,48 +111,39 @@ export function LiveRuns({ filter }: { filter: string }) {
             </Link>
           </div>
         ) : (
-          <div className="table-scroll" role="region" aria-label={`${active.label} runs`} tabIndex={0}>
-            <table className="table table-fixed table-runs">
-              <colgroup>
-                <col />
-                <col style={{ width: 160 }} />
-                <col style={{ width: 136 }} />
-                <col style={{ width: 128 }} />
-                <col style={{ width: 120 }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th scope="col">Run</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Trigger</th>
-                  <th scope="col">Author</th>
-                  <th scope="col" className="num">Started</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((run) => (
-                  <tr key={run.id}>
-                    <td>
-                      <Link className="row-link" href={routes.run(run.id)}>
-                        #{run.number} {run.title}
-                      </Link>
-                      <div className="cell-sub">
-                        <span className="mono">{run.head_sha.slice(0, 7)}</span> · {run.head_ref}
-                      </div>
-                    </td>
-                    <td>
-                      <Status tone={runState[run.status].tone} label={runState[run.status].label} />
-                    </td>
-                    <td className="nowrap">{triggerLabel(run.trigger)}</td>
-                    <td className="nowrap">{run.sender}</td>
-                    <td className="num nowrap">
-                      <time dateTime={new Date(run.created_at * 1000).toISOString()}>{relative(run.created_at)}</time>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ol className="run-list" aria-label={`${active.label} runs`}>
+            {visible.map((run) => {
+              const state = runState[run.status];
+              const started = new Date(run.created_at * 1000);
+              return (
+                <li key={run.id} className="run-row">
+                  <div className="run-cell run-cell-main">
+                    <Link className="run-title" href={routes.run(run.id)} title={run.title}>
+                      <span className="run-number">#{run.number}</span> {run.title}
+                    </Link>
+                    <span className="run-sub">
+                      <IconBranch size={13} aria-hidden="true" />
+                      <span className="run-branch">{run.head_ref}</span>
+                      <IconCommit size={13} aria-hidden="true" />
+                      <span className="mono">{run.head_sha.slice(0, 7)}</span>
+                    </span>
+                  </div>
+                  <div className="run-cell run-cell-status">
+                    <Status tone={state.tone} label={state.label} />
+                    <span className="run-sub">{runProgress(run)}</span>
+                  </div>
+                  <div className="run-cell run-cell-when">
+                    <time dateTime={started.toISOString()} title={started.toLocaleString()}>
+                      {relative(run.created_at)}
+                    </time>
+                    <span className="run-sub">
+                      {triggerLabel(run.trigger)} by {run.sender}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
         )}
       </section>
     </>

@@ -281,6 +281,9 @@ pub struct StoredRun {
     /// Why the latest attempt to read results from GitHub didn't work.
     #[serde(default)]
     pub collect_error: Option<String>,
+    /// Every plan revision after the first, and why (FR-09).
+    #[serde(default)]
+    pub revisions: Vec<intent_core::replan::Revision>,
     /// Bumped by every `transition`, which saves only if nobody else saved
     /// in between: a run can return to the same status (executing →
     /// dispatching → executing), so the status alone can't detect that.
@@ -311,6 +314,7 @@ impl StoredRun {
             jobs: Vec::new(),
             dispatch_error: None,
             collect_error: None,
+            revisions: Vec::new(),
             version: 0,
         }
     }

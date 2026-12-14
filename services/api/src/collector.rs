@@ -7,8 +7,10 @@
 //! dashboard while a run executes.
 
 use intent_core::dispatch::{JobStatus, latest, ready};
+use intent_core::replan::{Adaptation, adapt};
 use intent_core::results::{
-    ArtifactRef, Evidence, ObservedRun, Outcome, Progress, judge, progress,
+    ArtifactRef, Evidence, ObservedRun, Outcome, Progress, evidence_artifact, judge, progress,
+    reported_dropped_columns,
 };
 use intent_github::GitHubError;
 
@@ -42,6 +44,7 @@ pub async fn collect(
     if run.status != RunState::Executing {
         return Ok(Some(run));
     }
+    let (max_revisions, max_minutes) = plan_limits(state, &run).await?;
     let (finished, problem) =
         read_results(state, &run, installation_id.unwrap_or(run.installation_id)).await;
 
@@ -60,6 +63,7 @@ pub async fn collect(
                 }
             }
             run.collect_error = problem.clone();
+            revise(run, max_revisions, max_minutes);
             settle(run);
         })
         .await?;
@@ -79,6 +83,49 @@ pub async fn collect(
     Ok(Some(run))
 }
 
+/// The revision and time limits of the policy version the run was planned
+/// under (the starter policy's when none was saved).
+async fn plan_limits(state: &AppState, run: &StoredRun) -> Result<(u32, u32), StoreError> {
+    let version = run.plan.as_ref().and_then(|p| p.policy_version);
+    let policy = match version {
+        Some(version) => state
+            .store
+            .list(run.repository_id)
+            .await?
+            .into_iter()
+            .find(|stored| stored.version == version)
+            .map(|stored| stored.policy),
+        None => None,
+    }
+    .unwrap_or_else(intent_core::release_policy::PolicyDocument::starter);
+    let limits = &policy.release.limits;
+    Ok((limits.max_plan_revisions, limits.max_execution_minutes))
+}
+
+/// Applies the replanning rule to the results so far (FR-09). A revision
+/// keeps every node and job; a refused one is recorded once and keeps the
+/// run from passing.
+fn revise(run: &mut StoredRun, max_revisions: u32, max_minutes: u32) {
+    let Some(plan) = &run.plan else { return };
+    match adapt(plan, &run.jobs, max_revisions, max_minutes, now()) {
+        Adaptation::None => {}
+        Adaptation::Revised(plan, record) => {
+            run.plan = Some(*plan);
+            run.revisions.push(record);
+        }
+        Adaptation::Refused(record) => {
+            let seen = run.revisions.iter().any(|r| {
+                r.added.is_empty()
+                    && r.evidence_node == record.evidence_node
+                    && r.evidence_attempt == record.evidence_attempt
+            });
+            if !seen {
+                run.revisions.push(record);
+            }
+        }
+    }
+}
+
 /// Moves an executing run to its final state once nothing more can run.
 pub fn settle(run: &mut StoredRun) {
     if run.status != RunState::Executing {
@@ -87,6 +134,10 @@ pub fn settle(run: &mut StoredRun) {
     let Some(plan) = &run.plan else { return };
     run.status = match progress(plan, &run.jobs) {
         Progress::Running => RunState::Executing,
+        // Evidence asked for more checking than the policy allowed.
+        Progress::Passed if run.revisions.iter().any(|r| r.added.is_empty()) => {
+            RunState::ChecksFailed
+        }
         Progress::Passed => RunState::ChecksPassed,
         Progress::Stopped => RunState::ChecksFailed,
     };
@@ -180,7 +231,7 @@ async fn read_results(
         };
         if let Outcome::Finished {
             status,
-            evidence,
+            mut evidence,
             note,
         } = judge(
             &job,
@@ -191,6 +242,10 @@ async fn read_results(
             &artifacts,
             now(),
         ) {
+            if status == JobStatus::Succeeded && job.node_id == "migration_compatibility" {
+                evidence.dropped_columns =
+                    reported_columns(github, &token, run, &job, &evidence).await;
+            }
             finished.push(Finished {
                 node_id: job.node_id.clone(),
                 attempt: job.attempt,
@@ -201,6 +256,43 @@ async fn read_results(
         }
     }
     (finished, problem)
+}
+
+/// What the migration job reported dropping, from its evidence summary. Not
+/// trusted for pass or fail; read only so it can add checks. Unreadable or
+/// missing reads as nothing reported.
+async fn reported_columns(
+    github: &crate::GitHub,
+    token: &intent_github::InstallationToken,
+    run: &StoredRun,
+    job: &intent_core::dispatch::Job,
+    evidence: &Evidence,
+) -> Vec<String> {
+    let name = evidence_artifact(&job.node_id, job.attempt);
+    let Some(artifact) = evidence
+        .artifacts
+        .iter()
+        .find(|a| a.name == name && !a.expired)
+    else {
+        return Vec::new();
+    };
+    match github
+        .client
+        .artifact_file(
+            token,
+            &run.repository,
+            artifact.id,
+            "intent-evidence.json",
+            64 * 1024,
+        )
+        .await
+    {
+        Ok(summary) => reported_dropped_columns(&summary),
+        Err(err) => {
+            eprintln!("collect: couldn't read {name}: {err}");
+            Vec::new()
+        }
+    }
 }
 
 fn explain(err: &GitHubError) -> String {

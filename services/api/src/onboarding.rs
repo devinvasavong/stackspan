@@ -188,19 +188,30 @@ pub async fn check_variables(
     session: &OnboardingSession,
     target: &PreviewTarget,
 ) -> VariablesCheck {
+    check_repository_variables(
+        github,
+        session.installation_id,
+        session.repository_id,
+        &session.repository,
+        target,
+    )
+    .await
+}
+
+/// The same check without a browser session, for the dispatcher.
+pub async fn check_repository_variables(
+    github: &GitHub,
+    installation_id: u64,
+    repository_id: u64,
+    repository: &str,
+    target: &PreviewTarget,
+) -> VariablesCheck {
     let actual = async {
         let token = github
             .client
-            .repository_variables_token(
-                &github.config,
-                session.installation_id,
-                session.repository_id,
-            )
+            .repository_variables_token(&github.config, installation_id, repository_id)
             .await?;
-        github
-            .client
-            .repository_variables(&token, &session.repository)
-            .await
+        github.client.repository_variables(&token, repository).await
     }
     .await;
     match actual {
@@ -221,7 +232,7 @@ pub async fn check_variables(
             message: "The GitHub App can't read repository variables yet. In the app's settings, under Permissions → Repository, set Variables to Read-only, then accept the new permission on the installation.",
         },
         Err(error) => {
-            eprintln!("variables check failed for {}: {error}", session.repository);
+            eprintln!("variables check failed for {repository}: {error}");
             VariablesCheck::Unavailable {
                 message: explain(&error),
             }

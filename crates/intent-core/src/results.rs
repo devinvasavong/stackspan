@@ -52,6 +52,11 @@ pub struct Evidence {
     pub artifacts: Vec<ArtifactRef>,
     /// Seconds since 1970, when Intent read the result.
     pub collected_at: u64,
+    /// Columns the migration check saw disappear (`table.column`), from the
+    /// job's own report. Written where the pull request's code ran, so it can
+    /// only add checks (FR-09), never pass one.
+    #[serde(default)]
+    pub dropped_columns: Vec<String>,
 }
 
 /// What to do with a dispatched job after reading its workflow run.
@@ -65,6 +70,39 @@ pub enum Outcome {
         evidence: Evidence,
         note: Option<String>,
     },
+}
+
+/// The evidence summary every Intent workflow job uploads.
+pub fn evidence_artifact(node_id: &str, attempt: u32) -> String {
+    format!("intent-evidence-{node_id}-{attempt}")
+}
+
+/// Reads `details.dropped_columns` from a job's evidence summary. Anything
+/// malformed reads as nothing: the report can only ever add work, so a bad
+/// one is ignored rather than trusted. At most 20 names, each `table.column`
+/// in plain identifiers.
+pub fn reported_dropped_columns(summary: &[u8]) -> Vec<String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(summary) else {
+        return Vec::new();
+    };
+    let ident = |s: &str| {
+        (1..=63).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && !s.as_bytes()[0].is_ascii_digit()
+    };
+    value["details"]["dropped_columns"]
+        .as_array()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|n| n.as_str())
+                .filter(|n| n.split_once('.').is_some_and(|(t, c)| ident(t) && ident(c)))
+                .take(20)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The build's output artifact, as the workflow names it.
@@ -89,6 +127,7 @@ pub fn judge(
         run_attempt: run.run_attempt,
         artifacts: artifacts.to_vec(),
         collected_at: now,
+        dropped_columns: Vec::new(),
     };
     let inconclusive = |why: String| Outcome::Finished {
         status: JobStatus::Inconclusive,

@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { api, type ChangeAnalysis, type CompiledPlan, type Job, type LiveRun } from "@/lib/api";
+import { api, type ChangeAnalysis, type CompiledPlan, type Job, type LiveRun, type Revision } from "@/lib/api";
 import { routes } from "@/lib/routes";
 import { useRepository } from "@/lib/use-repository";
+import { IconBranch, IconCommit, IconExternal } from "../icons";
 import { Card } from "../ui/card";
+import { Disclosure } from "../ui/disclosure";
 import { ConnectFirst, LoadError, TableSkeleton } from "../ui/live-states";
 import { Notice } from "../ui/notice";
 import { PageHeader } from "../ui/page-header";
@@ -13,6 +15,7 @@ import { Badge, Status } from "../ui/status";
 import type { Tone } from "@/lib/status";
 import { toast } from "../ui/toast";
 import { runState, triggerLabel } from "./live-runs";
+import { latestJobs, runProgress, toolLabels } from "@/lib/run-format";
 
 const conditionLabels: Record<string, string> = {
   database_schema_changed: "Database schema changed",
@@ -114,59 +117,106 @@ export function LiveRunDetail({ runId }: { runId: string }) {
   }
 
   const run = current ?? state.data.run;
-  const status = runState[run.status];
-  const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(run.created_at * 1000));
   const pullUrl = `https://github.com/${run.repository}/pull/${run.number}`;
 
   return (
     <>
       <PageHeader
-        title={`#${run.number} ${run.title}`}
-        meta={
+        title={run.title}
+        description={
           <>
-            <Status tone={status.tone} label={status.label} />
-            <span className="mono">{run.head_sha.slice(0, 7)}</span>
-            <span>{run.head_ref}</span>
+            <span className="run-number">#{run.number}</span> in <span className="mono">{run.repository}</span>
           </>
         }
         actions={
           <a className="button button-secondary" href={pullUrl} target="_blank" rel="noreferrer">
             Open pull request
+            <IconExternal size={14} />
           </a>
         }
       />
 
       <RunNotice run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
 
-      {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} />}
+      <RunSummary run={run} pullUrl={pullUrl} />
+
+      {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} revisions={run.revisions ?? []} />}
 
       {run.analysis && <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} />}
-
-      <Card title="Details">
-        <dl className="detail-list">
-          <dt>Repository</dt>
-          <dd className="mono">{run.repository}</dd>
-          <dt>Commit</dt>
-          <dd className="mono">{run.head_sha}</dd>
-          <dt>Branch</dt>
-          <dd className="mono">{run.head_ref}</dd>
-          <dt>Trigger</dt>
-          <dd>
-            {triggerLabel(run.trigger)} by {run.sender}
-          </dd>
-          <dt>Started</dt>
-          <dd>{time}</dd>
-          {run.base_ref ? (
-            <>
-              <dt>Workflows run on</dt>
-              <dd className="mono">{run.base_ref}</dd>
-            </>
-          ) : null}
-          <dt>Run id</dt>
-          <dd className="mono">{run.id}</dd>
-        </dl>
-      </Card>
     </>
+  );
+}
+
+const dateTime = (seconds: number) =>
+  new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(seconds * 1000));
+
+/** The run at a glance, in the shape of Vercel's deployment details: facts, then where the code came from. */
+function RunSummary({ run, pullUrl }: { run: LiveRun; pullUrl: string }) {
+  const status = runState[run.status];
+  const commitUrl = `https://github.com/${run.repository}/commit/${run.head_sha}`;
+  const plan = run.plan;
+  return (
+    <section className="card run-summary" aria-label="Run summary">
+      <dl className="run-facts">
+        <div className="run-fact">
+          <dt>Status</dt>
+          <dd>
+            <Status tone={status.tone} label={status.label} />
+            <span className="run-fact-sub">{runProgress(run)}</span>
+          </dd>
+        </div>
+        <div className="run-fact">
+          <dt>Started</dt>
+          <dd>
+            <time dateTime={new Date(run.created_at * 1000).toISOString()}>{dateTime(run.created_at)}</time>
+            <span className="run-fact-sub">
+              {triggerLabel(run.trigger)} by {run.sender}
+            </span>
+          </dd>
+        </div>
+        <div className="run-fact">
+          <dt>Plan</dt>
+          <dd>
+            {plan ? (
+              <>
+                Revision {plan.revision}
+                <span className="run-fact-sub">
+                  {plan.policy_version ? `Policy v${plan.policy_version} · ` : ""}about {plan.estimated_minutes} min
+                </span>
+              </>
+            ) : (
+              <span className="muted">Not planned yet</span>
+            )}
+          </dd>
+        </div>
+        <div className="run-fact">
+          <dt>Workflows run on</dt>
+          <dd>
+            {run.base_ref ? <span className="mono">{run.base_ref}</span> : <span className="muted">Not dispatched yet</span>}
+            <span className="run-fact-sub">From Intent&apos;s templates, never the pull request</span>
+          </dd>
+        </div>
+        <div className="run-fact run-fact-wide">
+          <dt>Source</dt>
+          <dd className="run-source">
+            <span className="run-source-item">
+              <IconBranch size={14} aria-hidden="true" />
+              <span className="mono">{run.head_ref}</span>
+            </span>
+            <a className="run-source-item text-link" href={commitUrl} target="_blank" rel="noreferrer">
+              <IconCommit size={14} aria-hidden="true" />
+              <span className="mono">{run.head_sha.slice(0, 7)}</span>
+            </a>
+            <a className="run-source-item text-link" href={pullUrl} target="_blank" rel="noreferrer">
+              Pull request #{run.number}
+            </a>
+            <span className="run-source-item muted">
+              Run <span className="mono">{run.id}</span>
+            </span>
+          </dd>
+        </div>
+      </dl>
+    </section>
   );
 }
 
@@ -304,6 +354,15 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
   }
   if (run.status === "checks_failed") {
     const stopped = [...latestJobs(run.jobs).values()].filter((j) => j.status === "failed" || j.status === "inconclusive");
+    const refused = (run.revisions ?? []).filter((r) => r.added.length === 0);
+    if (stopped.length === 0 && refused.length > 0) {
+      return (
+        <Notice tone="danger" title="The plan needed a change the policy doesn't allow">
+          {refused[refused.length - 1].reason} Every check that ran passed, but this run can&apos;t approve a release. Raise the
+          policy&apos;s plan revision or time limit, then push again.
+        </Notice>
+      );
+    }
     return (
       <Notice tone="danger" title={stopped.length === 1 ? "A check didn't pass" : `${stopped.length} checks didn't pass`}>
         <ul>
@@ -343,110 +402,110 @@ const jobStates: Record<Job["status"], { label: string; tone: Tone }> = {
   inconclusive: { label: "Doesn't count", tone: "danger" },
 };
 
-/** The newest attempt for each node. */
-function latestJobs(jobs: Job[]) {
-  const latest = new Map<string, Job>();
-  for (const job of jobs) {
-    const seen = latest.get(job.node_id);
-    if (!seen || job.attempt > seen.attempt) latest.set(job.node_id, job);
-  }
-  return latest;
-}
 
 function AnalysisView({ analysis, repository, sha }: { analysis: ChangeAnalysis; repository: string; sha: string }) {
   const fileUrl = (path: string) => `https://github.com/${repository}/blob/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`;
   const read = analysis.files.length;
+  const conditions = analysis.conditions.length;
 
   return (
-    <>
-      <Card title="Change analysis">
-        <div className="analysis">
-          <p className="analysis-totals">
-            <strong>{analysis.total_files}</strong> {analysis.total_files === 1 ? "file" : "files"} changed ·{" "}
-            <span className="diff-add">+{analysis.additions}</span> <span className="diff-del">−{analysis.deletions}</span>
-            {read < analysis.total_files ? <span className="muted"> · {read} read</span> : null}
-          </p>
-
-          {analysis.conditions.length === 0 ? (
-            <p className="muted">No policy conditions triggered. Only the checks every change needs apply.</p>
-          ) : (
-            <ul className="analysis-conditions" aria-label="Triggered conditions">
-              {analysis.conditions.map((c) => (
-                <li key={c.condition}>
-                  <div className="analysis-condition-head">
-                    <Badge variant="accent">{conditionLabels[c.condition] ?? c.condition}</Badge>
-                    <span className="muted">{c.reason}</span>
-                  </div>
-                  <ul className="analysis-evidence" aria-label={`Evidence for ${conditionLabels[c.condition] ?? c.condition}`}>
-                    {c.files.map((path) => (
-                      <li key={path}>
-                        <a className="mono" href={fileUrl(path)} target="_blank" rel="noreferrer">
-                          {path}
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {analysis.uncertainty.length > 0 && (
-            <Notice compact tone="warning" title="Needs a person's eye">
-              <ul>
-                {analysis.uncertainty.map((u) => (
-                  <li key={u}>{u}</li>
+    <section className="card" aria-labelledby="run-changes-title">
+      <header className="card-header">
+        <h2 className="card-title" id="run-changes-title">
+          Changes
+        </h2>
+      </header>
+      <div className="disclosures">
+        <Disclosure
+          title="Change analysis"
+          open={conditions > 0 || analysis.uncertainty.length > 0}
+          meta={conditions === 0 ? "No conditions" : conditions === 1 ? "1 condition" : `${conditions} conditions`}
+        >
+          <div className="analysis">
+            {analysis.conditions.length === 0 ? (
+              <p className="muted">No policy conditions triggered. Only the checks every change needs apply.</p>
+            ) : (
+              <ul className="analysis-conditions" aria-label="Triggered conditions">
+                {analysis.conditions.map((c) => (
+                  <li key={c.condition}>
+                    <div className="analysis-condition-head">
+                      <Badge variant="accent">{conditionLabels[c.condition] ?? c.condition}</Badge>
+                      <span className="muted">{c.reason}</span>
+                    </div>
+                    <ul className="analysis-evidence" aria-label={`Evidence for ${conditionLabels[c.condition] ?? c.condition}`}>
+                      {c.files.map((path) => (
+                        <li key={path}>
+                          <a className="mono" href={fileUrl(path)} target="_blank" rel="noreferrer">
+                            {path}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
                 ))}
               </ul>
-            </Notice>
-          )}
-        </div>
-      </Card>
+            )}
 
-      <Card title="Changed files" flush>
-        <div className="table-scroll" role="region" aria-label="Changed files" tabIndex={0}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">File</th>
-                <th scope="col">Kind</th>
-                <th scope="col">Change</th>
-                <th scope="col" className="num">
-                  Lines
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {analysis.files.map((f) => (
-                <tr key={f.path}>
-                  <td className="mono analysis-path">
-                    {f.path}
-                    {f.previous_path ? <div className="cell-sub">from {f.previous_path}</div> : null}
-                  </td>
-                  <td className="nowrap">{kindLabels[f.kind]}</td>
-                  <td className="nowrap">{f.status[0].toUpperCase() + f.status.slice(1)}</td>
-                  <td className="num nowrap">
-                    <span className="diff-add">+{f.additions}</span> <span className="diff-del">−{f.deletions}</span>
-                  </td>
+            {analysis.uncertainty.length > 0 && (
+              <Notice compact tone="warning" title="Needs a person's eye">
+                <ul>
+                  {analysis.uncertainty.map((u) => (
+                    <li key={u}>{u}</li>
+                  ))}
+                </ul>
+              </Notice>
+            )}
+          </div>
+        </Disclosure>
+
+        <Disclosure
+          title="Changed files"
+          meta={
+            <>
+              {analysis.total_files} {analysis.total_files === 1 ? "file" : "files"} · <span className="diff-add">+{analysis.additions}</span>{" "}
+              <span className="diff-del">−{analysis.deletions}</span>
+            </>
+          }
+        >
+          {read < analysis.total_files ? (
+            <p className="muted analysis-totals">
+              Showing the {read} files GitHub returned of {analysis.total_files}.
+            </p>
+          ) : null}
+          <div className="table-scroll" role="region" aria-label="Changed files" tabIndex={0}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">File</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Change</th>
+                  <th scope="col" className="num">
+                    Lines
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-    </>
+              </thead>
+              <tbody>
+                {analysis.files.map((f) => (
+                  <tr key={f.path}>
+                    <td className="mono analysis-path">
+                      {f.path}
+                      {f.previous_path ? <div className="cell-sub">from {f.previous_path}</div> : null}
+                    </td>
+                    <td className="nowrap">{kindLabels[f.kind]}</td>
+                    <td className="nowrap">{f.status[0].toUpperCase() + f.status.slice(1)}</td>
+                    <td className="num nowrap">
+                      <span className="diff-add">+{f.additions}</span> <span className="diff-del">−{f.deletions}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Disclosure>
+      </div>
+    </section>
   );
 }
-
-const toolLabels: Record<string, string> = {
-  build: "Build",
-  unit_tests: "Unit tests",
-  dependency_scan: "Dependency scan",
-  integration_tests: "Integration tests",
-  migration_compatibility: "Migration compatibility",
-  deploy_preview: "Deploy preview",
-  preview_health: "Preview health",
-};
 
 function originLabel(origin: CompiledPlan["nodes"][number]["origin"]) {
   switch (origin.kind) {
@@ -456,13 +515,25 @@ function originLabel(origin: CompiledPlan["nodes"][number]["origin"]) {
       return { text: conditionLabels[origin.condition] ?? origin.condition, variant: "accent" as const };
     case "prerequisite":
       return { text: "Prerequisite", variant: "outline" as const };
+    case "evidence":
+      return { text: `Added after ${toolLabels[origin.from] ?? origin.from}`, variant: "accent" as const };
     default:
       return { text: "Planner's choice", variant: "outline" as const };
   }
 }
 
 /** The execution graph (FR-06): stages by dependency depth, then each node. */
-function PlanView({ plan, jobs, runStatus }: { plan: CompiledPlan; jobs: Job[]; runStatus: LiveRun["status"] }) {
+function PlanView({
+  plan,
+  jobs,
+  runStatus,
+  revisions,
+}: {
+  plan: CompiledPlan;
+  jobs: Job[];
+  runStatus: LiveRun["status"];
+  revisions: Revision[];
+}) {
   const latest = latestJobs(jobs);
   // Before dispatch a node has no job and needs no label.
   const unstarted =
@@ -478,9 +549,10 @@ function PlanView({ plan, jobs, runStatus }: { plan: CompiledPlan; jobs: Job[]; 
   const stages: CompiledPlan["nodes"][] = [];
   for (const node of plan.nodes) (stages[depth.get(node.id) ?? 0] ??= []).push(node);
   const planner = plan.planner === "policy" ? "the policy alone" : plan.planner;
+  const total = plan.nodes.length;
 
   return (
-    <Card title={`Plan · revision ${plan.revision}`}>
+    <Card title="Checks" actions={<span className="muted card-meta">{total === 1 ? "1 check" : `${total} checks`} · revision {plan.revision}</span>}>
       <div className="plan">
         <p className="plan-summary">{plan.summary}</p>
         <p className="muted plan-meta">
@@ -541,8 +613,56 @@ function PlanView({ plan, jobs, runStatus }: { plan: CompiledPlan; jobs: Job[]; 
             </ul>
           </Notice>
         )}
+        {revisions.length > 0 && <RevisionHistory revisions={revisions} />}
       </div>
     </Card>
+  );
+}
+
+/** FR-09: each change to the plan, the result it came from, and any the policy refused. */
+function RevisionHistory({ revisions }: { revisions: Revision[] }) {
+  return (
+    <section className="plan-changes" aria-labelledby="plan-changes-title">
+      <h3 className="plan-changes-title" id="plan-changes-title">
+        Plan changes
+      </h3>
+      <p className="muted plan-changes-note">
+        A check&apos;s result can add checks to the plan. It can never pass or remove one.
+      </p>
+      <ol className="plan-change-list">
+        {revisions.map((r) => {
+          const refused = r.added.length === 0;
+          const from = toolLabels[r.evidence_node] ?? r.evidence_node;
+          return (
+            <li key={`${r.revision}-${r.at}`} className="plan-change" data-refused={refused || undefined}>
+              <div className="plan-change-head">
+                {refused ? (
+                  <Status tone="danger" label="Change refused" />
+                ) : (
+                  <span className="plan-change-name">
+                    Revision {r.revision}: added {r.added.map((id) => toolLabels[id] ?? id).join(", ")}
+                  </span>
+                )}
+                <time className="muted" dateTime={new Date(r.at * 1000).toISOString()}>
+                  {dateTime(r.at)}
+                </time>
+              </div>
+              <p className="plan-change-reason">{r.reason}</p>
+              <p className="muted plan-change-source">
+                From {from}
+                {r.evidence_attempt > 1 ? `, attempt ${r.evidence_attempt}` : ""}
+                {r.workflow_run_id ? (
+                  <>
+                    {" · workflow run "}
+                    <span className="mono">{r.workflow_run_id}</span>
+                  </>
+                ) : null}
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 
@@ -558,6 +678,17 @@ function EvidenceLine({ job }: { job: Job }) {
         </>
       ) : null}
       Workflow at <span className="mono">{evidence.workflow_sha.slice(0, 7)}</span>
+      {evidence.dropped_columns?.length ? (
+        <>
+          <br />
+          Drops {evidence.dropped_columns.map((c, i) => (
+            <span key={c}>
+              {i > 0 ? ", " : ""}
+              <span className="mono">{c}</span>
+            </span>
+          ))}
+        </>
+      ) : null}
     </p>
   );
 }

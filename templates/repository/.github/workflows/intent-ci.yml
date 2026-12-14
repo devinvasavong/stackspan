@@ -27,6 +27,7 @@ on:
           - dependency_scan
           - integration_tests
           - migration_compatibility
+          - data_migration_check
       sha:
         description: Commit to check (full 40-character SHA)
         required: true
@@ -45,7 +46,7 @@ on:
         type: number
         default: 1
       fixture:
-        description: Database fixture for migration_compatibility (db/fixtures/<name>.sql)
+        description: Database fixture for the migration checks (db/fixtures/<name>.sql)
         required: false
         type: string
         default: baseline
@@ -62,7 +63,7 @@ concurrency:
 
 jobs:
   check:
-    if: inputs.tool != 'migration_compatibility'
+    if: inputs.tool != 'migration_compatibility' && inputs.tool != 'data_migration_check'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -178,7 +179,7 @@ jobs:
           retention-days: 7
 
   migration:
-    if: inputs.tool == 'migration_compatibility'
+    if: inputs.tool == 'migration_compatibility' || inputs.tool == 'data_migration_check'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # A disposable database that exists only for this job. The password is not
@@ -236,8 +237,15 @@ jobs:
         run: |
           node -e 'process.exit(require("./package.json").scripts?.["db:migrate"] ? 0 : 1)' \
             || { echo "::error::package.json has no \"db:migrate\" script"; exit 1; }
+          # The schema before and after, so the report can say what the
+          # migration dropped. Intent reads it only to add checks.
+          columns="select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' order by 1"
+          psql "$DATABASE_URL" -Atc "$columns" > "$RUNNER_TEMP/before.txt"
           npm run db:migrate
-          jq -n --arg fixture "$FIXTURE" '{fixture: $fixture, database: "postgres:17"}' > "$RUNNER_TEMP/details.json"
+          psql "$DATABASE_URL" -Atc "$columns" > "$RUNNER_TEMP/after.txt"
+          comm -23 "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt" | head -n 20 \
+            | jq -R . | jq -s --arg fixture "$FIXTURE" \
+              '{fixture: $fixture, database: "postgres:17", dropped_columns: .}' > "$RUNNER_TEMP/details.json"
 
       - name: Write evidence summary
         if: always()

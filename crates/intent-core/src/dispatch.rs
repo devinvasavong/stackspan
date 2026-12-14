@@ -16,7 +16,8 @@ pub fn workflow_for(tool: &str) -> Option<&'static str> {
         | "unit_tests"
         | "dependency_scan"
         | "integration_tests"
-        | "migration_compatibility" => Some("intent-ci.yml"),
+        | "migration_compatibility"
+        | "data_migration_check" => Some("intent-ci.yml"),
         "deploy_preview" | "preview_health" => Some("intent-preview.yml"),
         _ => None,
     }
@@ -66,6 +67,10 @@ pub fn request(
     inputs.insert("intent_run_id", run_id.to_owned());
     inputs.insert("node_id", node.id.clone());
     inputs.insert("attempt", attempt.to_string());
+    // A fixed fixture, never a model's or a pull request's choice.
+    if node.id == "data_migration_check" {
+        inputs.insert("fixture", "production_sample".to_string());
+    }
     Ok(DispatchRequest {
         workflow,
         node_id: node.id.clone(),

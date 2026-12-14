@@ -421,6 +421,7 @@ mod tests {
         for (node, id, priority) in [
             ("build", 501, 1),
             ("dependency_scan", 502, 1),
+            ("migration_compatibility", 504, 1),
             ("", 503, 10),
         ] {
             let inputs = if node.is_empty() {
@@ -474,6 +475,18 @@ mod tests {
                 5,
                 None,
             ),
+            (
+                504,
+                workflow_run(504, "completed", Some("success")),
+                5,
+                None,
+            ),
+            (
+                505,
+                workflow_run(505, "completed", Some("success")),
+                5,
+                None,
+            ),
         ] {
             let mock = Mock::given(method("GET"))
                 .and(path(format!("/repos/octo/app/actions/runs/{id}")))
@@ -485,11 +498,15 @@ mod tests {
             };
             mock.mount(&github).await;
         }
-        for id in [501, 502, 503] {
-            let artifacts = if id == 501 {
-                json!([{ "id": 9, "name": "build-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "digest": "sha256:feed", "size_in_bytes": 100, "expired": false }])
-            } else {
-                json!([])
+        for id in [501, 502, 503, 504, 505] {
+            let artifacts = match id {
+                501 => {
+                    json!([{ "id": 9, "name": "build-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "digest": "sha256:feed", "size_in_bytes": 100, "expired": false }])
+                }
+                504 => {
+                    json!([{ "id": 77, "name": "intent-evidence-migration_compatibility-1", "digest": "sha256:ab", "size_in_bytes": 300, "expired": false }])
+                }
+                _ => json!([]),
             };
             Mock::given(method("GET"))
                 .and(path(format!("/repos/octo/app/actions/runs/{id}/artifacts")))
@@ -499,6 +516,41 @@ mod tests {
                 .mount(&github)
                 .await;
         }
+        // Replanning (FR-09): the migration job reports a dropped column in
+        // its evidence file; the added check runs with the fixed fixture.
+        let report = {
+            use std::io::Write;
+            let mut out = std::io::Cursor::new(Vec::new());
+            let mut zip = zip::ZipWriter::new(&mut out);
+            zip.start_file(
+                "intent-evidence.json",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(
+                br#"{"schema":1,"details":{"fixture":"baseline","dropped_columns":["orders.legacy_status"]}}"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+            out.into_inner()
+        };
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/actions/artifacts/77/zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(report))
+            .mount(&github)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/octo/app/actions/workflows/intent-ci.yml/dispatches"))
+            .and(wiremock::matchers::body_partial_json(json!({ "ref": "main", "inputs": {
+                "node_id": "data_migration_check", "fixture": "production_sample", "attempt": "1"
+            } })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "workflow_run_id": 505, "run_url": "u", "html_url": "https://github.com/octo/app/actions/runs/505"
+            })))
+            .with_priority(1)
+            .expect(1)
+            .mount(&github)
+            .await;
         // GitHub already shows the second commit, so the first run's files
         // can't be evidence for it; the second run's can.
         Mock::given(method("GET"))
@@ -752,7 +804,51 @@ mod tests {
         assert_eq!(json_body(stranger).await["status"], "ignored");
         // The scan fails: nothing after it can run, so the run stops.
         deliver("wr-6", "workflow_run", finished(502), None).await;
-        let done = wait_for(|run| run["status"] != "executing").await;
+        // The migration check's report revised the plan: revision 2 adds the
+        // data migration check and keeps every finished result.
+        let revised = wait_for(|run| {
+            run["plan"]["revision"] == 2
+                && run["status"] == "executing"
+                && run["jobs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|j| j["node_id"] == "data_migration_check")
+        })
+        .await;
+        let revision = &revised["revisions"][0];
+        assert_eq!(revision["added"], json!(["data_migration_check"]));
+        assert_eq!(revision["evidence_node"], "migration_compatibility");
+        assert_eq!(revision["workflow_run_id"], 504);
+        assert!(
+            revision["reason"]
+                .as_str()
+                .unwrap()
+                .contains("orders.legacy_status")
+        );
+        assert_eq!(status_of(&revised, "build"), "succeeded", "kept");
+        let migration = revised["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["node_id"] == "migration_compatibility")
+            .unwrap();
+        assert_eq!(
+            migration["evidence"]["dropped_columns"],
+            json!(["orders.legacy_status"])
+        );
+        let added = revised["plan"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "data_migration_check")
+            .unwrap();
+        assert_eq!(added["origin"]["kind"], "evidence");
+        deliver("wr-8", "workflow_run", finished(505), None).await;
+        let done =
+            wait_for(|run| run["status"] == "checks_failed" || run["status"] == "checks_passed")
+                .await;
+        assert_eq!(status_of(&done, "data_migration_check"), "succeeded");
         assert_eq!(done["status"], "checks_failed", "{done}");
         assert_eq!(status_of(&done, "dependency_scan"), "failed");
         assert_eq!(status_of(&done, "unit_tests"), "succeeded");

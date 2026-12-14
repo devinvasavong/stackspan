@@ -399,6 +399,11 @@ a.list-title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .segmented a:hover { color: var(--color-text); }
 .segmented a[aria-current="page"] { background: var(--color-bg-surface); box-shadow: 0 0 0 1px var(--color-border); color: var(--color-text); }
 .segmented .count { color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+/* Narrow screens: fill the row and share it, so five filters fit at 360px. */
+@media (max-width: 480px) {
+  .segmented { display: flex; inline-size: 100%; }
+  .segmented a { flex: 1 0 auto; justify-content: center; padding-inline: 6px; }
+}
 
 /* ---------------------------- Disclosure --------------------------- */
 

@@ -122,6 +122,20 @@ export type LiveRun = {
   dispatch_error: string | null;
   /** Why the latest read of results from GitHub didn't work. */
   collect_error: string | null;
+  /** Plan changes made from check results (`intent_core::replan::Revision`). */
+  revisions?: Revision[];
+};
+
+/** One plan change from a check's result; `added` is empty when the policy refused it. */
+export type Revision = {
+  revision: number;
+  added: string[];
+  reason: string;
+  evidence_node: string;
+  evidence_attempt: number;
+  workflow_run_id: number | null;
+  /** Seconds since 1970. */
+  at: number;
 };
 
 export type RunStatus =
@@ -154,6 +168,8 @@ export type Job = {
     run_attempt: number;
     artifacts: { id: number; name: string; digest: string | null; size_in_bytes: number; expired: boolean }[];
     collected_at: number;
+    /** Columns the migration check reported dropped, as `table.column`. */
+    dropped_columns?: string[];
   } | null;
 };
 
@@ -164,7 +180,7 @@ export type CompiledPlan = {
   nodes: {
     id: string;
     depends_on: string[];
-    origin: { kind: "required" } | { kind: "condition"; condition: string } | { kind: "prerequisite" } | { kind: "proposed" };
+    origin: { kind: "required" } | { kind: "condition"; condition: string } | { kind: "prerequisite" } | { kind: "proposed" } | { kind: "evidence"; from: string };
     reason: string;
   }[];
   summary: string;

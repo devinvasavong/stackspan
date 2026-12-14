@@ -58,6 +58,13 @@ pub const TOOLS: &[Tool] = &[
         minutes: 5,
     },
     Tool {
+        name: "data_migration_check",
+        description: "Apply migrations to a disposable database loaded with production-shaped rows.",
+        after: &["build"],
+        needs: &["build"],
+        minutes: 5,
+    },
+    Tool {
         name: "deploy_preview",
         description: "Deploy the verified build to the isolated preview target.",
         // Deployment waits for every pre-deployment gate in the plan.
@@ -67,6 +74,7 @@ pub const TOOLS: &[Tool] = &[
             "dependency_scan",
             "integration_tests",
             "migration_compatibility",
+            "data_migration_check",
         ],
         needs: &["build"],
         minutes: 4,
@@ -82,7 +90,7 @@ pub const TOOLS: &[Tool] = &[
 
 /// Never more nodes than the catalog has tools: each tool runs at most once
 /// per revision.
-pub const MAX_NODES: usize = 7;
+pub const MAX_NODES: usize = 8;
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
@@ -121,6 +129,8 @@ pub enum Origin {
     Prerequisite,
     /// Optional, chosen by the planner.
     Proposed,
+    /// Added by a plan revision because of another check's result (FR-09).
+    Evidence { from: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,7 +392,7 @@ fn estimate<'a>(names: impl Iterator<Item = &'a String>) -> u32 {
     longest(&names, &catalog_edges(&names))
 }
 
-fn catalog_edges(names: &BTreeSet<String>) -> BTreeSet<(String, String)> {
+pub(crate) fn catalog_edges(names: &BTreeSet<String>) -> BTreeSet<(String, String)> {
     let mut edges = BTreeSet::new();
     for name in names {
         for before in tool(name).map_or(&[][..], |t| t.after) {
@@ -394,7 +404,7 @@ fn catalog_edges(names: &BTreeSet<String>) -> BTreeSet<(String, String)> {
     edges
 }
 
-fn longest(names: &BTreeSet<String>, edges: &BTreeSet<(String, String)>) -> u32 {
+pub(crate) fn longest(names: &BTreeSet<String>, edges: &BTreeSet<(String, String)>) -> u32 {
     let Some(ordered) = order(names.iter(), edges) else {
         return u32::MAX;
     };
@@ -412,7 +422,7 @@ fn longest(names: &BTreeSet<String>, edges: &BTreeSet<(String, String)>) -> u32 
 }
 
 /// Kahn's algorithm, ties broken by catalog order so plans are stable.
-fn order<'a>(
+pub(crate) fn order<'a>(
     names: impl Iterator<Item = &'a String>,
     edges: &BTreeSet<(String, String)>,
 ) -> Option<Vec<String>> {
@@ -439,6 +449,9 @@ fn origin_words(origin: &Origin) -> String {
         ),
         Origin::Prerequisite => "another check needs it first".into(),
         Origin::Proposed => "chosen by the planner".into(),
+        Origin::Evidence { from } => {
+            format!("{} found something that needs it", from.replace('_', " "))
+        }
     }
 }
 

@@ -91,10 +91,23 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
             .await
             .map_err(|err| explain(&err)),
     };
+    // The preview workflow refuses to run without its repository variables;
+    // say which ones before starting it, rather than after it fails.
+    let needs_preview = nodes
+        .iter()
+        .any(|n| intent_core::dispatch::workflow_for(&n.id) == Some("intent-preview.yml"));
+    let preview = if needs_preview {
+        preview_ready(state, run, installation_id).await
+    } else {
+        Ok(())
+    };
     for node in nodes {
         let attempt = next_attempt(&jobs, &node.id);
         let started = async {
             let request = request(&node, &run.id, &run.head_sha, attempt)?;
+            if request.workflow == "intent-preview.yml" {
+                preview.clone()?;
+            }
             let token = token.as_ref().map_err(Clone::clone)?;
             let github = state.github.as_ref().expect("a token implies GitHub");
             let dispatched = github
@@ -140,6 +153,54 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
         });
     }
     jobs
+}
+
+/// Whether the repository is set up for the preview workflow: a saved, valid
+/// target and matching repository variables. If GitHub can't say (no
+/// Variables permission, an outage), the workflow's own check decides.
+async fn preview_ready(
+    state: &AppState,
+    run: &StoredRun,
+    installation_id: u64,
+) -> Result<(), String> {
+    use crate::onboarding::{VariablesCheck, check_repository_variables};
+    let stored = state
+        .store
+        .preview_target(run.repository_id)
+        .await
+        .map_err(|_| "Couldn't read the preview target. Dispatch again in a moment.".to_string())?
+        .ok_or("No preview target is saved. Set one up under Previews → Preview target, then dispatch again.")?;
+    let target = stored.target.validate(&run.base_ref).target.ok_or(
+        "The saved preview target is no longer valid. Fix it under Previews → Preview target, then dispatch again.",
+    )?;
+    let Some(github) = &state.github else {
+        return Ok(());
+    };
+    match check_repository_variables(
+        github,
+        installation_id,
+        run.repository_id,
+        &run.repository,
+        &target,
+    )
+    .await
+    {
+        VariablesCheck::Checked {
+            ready: false,
+            variables,
+        } => {
+            let wrong: Vec<&str> = variables
+                .iter()
+                .filter(|v| !v.matches)
+                .map(|v| v.name)
+                .collect();
+            Err(format!(
+                "The preview needs these repository variables: {}. Set them in the repository's Settings → Secrets and variables → Actions → Variables (Previews → Preview target lists the values), then dispatch again.",
+                wrong.join(", ")
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `Ok` when something is running, or nothing failed to start; otherwise

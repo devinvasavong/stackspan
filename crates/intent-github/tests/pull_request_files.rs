@@ -167,3 +167,62 @@ async fn reads_a_workflow_run_and_its_artifacts() {
     assert_eq!(artifacts[0].digest.as_deref(), Some("sha256:01"));
     assert!(github.workflow_run(&token, "../x", 99).await.is_err());
 }
+
+fn zipped(name: &str, body: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(&mut out);
+    writer
+        .start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(body).unwrap();
+    writer.finish().unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn reads_one_capped_file_from_an_artifact() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/42/access_tokens"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/app/actions/artifacts/5/zip"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(zipped("intent-evidence.json", br#"{"schema":1}"#)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/app/actions/artifacts/6/zip"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(zipped("intent-evidence.json", &vec![b' '; 5000])),
+        )
+        .mount(&server)
+        .await;
+
+    let github = client(&server);
+    let token = github.actions_token(&config(), 42, 7).await.unwrap();
+    let file = github
+        .artifact_file(&token, "octo/app", 5, "intent-evidence.json", 4096)
+        .await
+        .unwrap();
+    assert_eq!(file, br#"{"schema":1}"#);
+    assert!(
+        github
+            .artifact_file(&token, "octo/app", 5, "other.json", 4096)
+            .await
+            .is_err()
+    );
+    // Compresses below the cap, but unpacks past it.
+    assert!(
+        github
+            .artifact_file(&token, "octo/app", 6, "intent-evidence.json", 4096)
+            .await
+            .is_err()
+    );
+}

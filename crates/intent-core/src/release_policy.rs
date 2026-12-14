@@ -20,6 +20,7 @@ pub const GATEABLE_CHECKS: &[&str] = &[
     "dependency_scan",
     "integration_tests",
     "migration_compatibility",
+    "data_migration_check",
     "preview_health",
 ];
 

@@ -70,6 +70,9 @@ env:
   BRANCH: ${{ vars.INTENT_AMPLIFY_BRANCH }}
   PREVIEW_URL: ${{ vars.INTENT_PREVIEW_URL }}
   HEALTH_PATH: ${{ vars.INTENT_HEALTH_PATH || '/' }}
+  # Read only to check they're set; the credentials step uses them directly.
+  AWS_REGION_SETTING: ${{ vars.INTENT_AWS_REGION }}
+  ROLE_ARN_SETTING: ${{ vars.INTENT_PREVIEW_ROLE_ARN }}
 
 jobs:
   preview:
@@ -84,9 +87,16 @@ jobs:
           if [[ "$TOOL" == preview_health ]]; then
             [[ "$DEPLOYMENT_ID" =~ ^[0-9]{1,20}$ ]] || { echo "::error::preview_health needs the deployment_id from deploy_preview"; exit 1; }
           fi
-          for name in APP_ID BRANCH PREVIEW_URL; do
-            [[ -n "${!name}" ]] || { echo "::error::repository variable for $name is not set"; exit 1; }
+          missing=()
+          for pair in AWS_REGION_SETTING:INTENT_AWS_REGION ROLE_ARN_SETTING:INTENT_PREVIEW_ROLE_ARN \
+                      APP_ID:INTENT_AMPLIFY_APP_ID BRANCH:INTENT_AMPLIFY_BRANCH PREVIEW_URL:INTENT_PREVIEW_URL; do
+            name="${pair%%:*}"
+            [[ -n "${!name}" ]] || missing+=("${pair#*:}")
           done
+          if (( ${#missing[@]} )); then
+            echo "::error::Set these repository variables (Settings → Secrets and variables → Actions → Variables; Intent's Preview target page lists the values): ${missing[*]}"
+            exit 1
+          fi
           [[ "$PREVIEW_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::INTENT_PREVIEW_URL must be an https origin"; exit 1; }
           [[ "$HEALTH_PATH" =~ ^/[A-Za-z0-9/_.-]*$ ]] || { echo "::error::INTENT_HEALTH_PATH must be a plain path"; exit 1; }
 
