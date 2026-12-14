@@ -941,16 +941,18 @@ mod tests {
         assert_eq!(json_body(refused).await["issues"][0]["field"], "branch");
 
         // Before the app has the Variables permission, GitHub refuses the token.
-        Mock::given(method("POST"))
-            .and(path("/app/installations/42/access_tokens"))
-            .and(body_partial_json(
-                json!({ "permissions": { "variables": "read" } }),
-            ))
-            .respond_with(ResponseTemplate::new(422))
-            .with_priority(1)
-            .up_to_n_times(1)
-            .mount(&github)
-            .await;
+        for name in ["actions_variables", "variables"] {
+            Mock::given(method("POST"))
+                .and(path("/app/installations/42/access_tokens"))
+                .and(body_partial_json(
+                    json!({ "permissions": { name: "read" } }),
+                ))
+                .respond_with(ResponseTemplate::new(422))
+                .with_priority(1)
+                .up_to_n_times(1)
+                .mount(&github)
+                .await;
+        }
         target["branch"] = json!("intent-preview");
         let saved = post(&app, uri, &session, json!({ "target": target })).await;
         assert_eq!(saved.status(), StatusCode::OK);
@@ -966,7 +968,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/app/installations/42/access_tokens"))
             .and(body_partial_json(
-                json!({ "permissions": { "variables": "read" } }),
+                json!({ "permissions": { "actions_variables": "read" } }),
             ))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "vars" })))
             .with_priority(1)

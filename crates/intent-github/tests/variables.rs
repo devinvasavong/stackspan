@@ -27,8 +27,35 @@ async fn asks_only_for_variables_on_one_repository() {
         .and(path("/app/installations/42/access_tokens"))
         .and(body_partial_json(json!({
             "repository_ids": [7],
-            "permissions": { "variables": "read" }
+            "permissions": { "actions_variables": "read" }
         })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(&server)
+        .repository_variables_token(&config(), 42, 7)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn falls_back_to_the_older_permission_name() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/42/access_tokens"))
+        .and(body_partial_json(
+            json!({ "permissions": { "actions_variables": "read" } }),
+        ))
+        .respond_with(ResponseTemplate::new(422))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/42/access_tokens"))
+        .and(body_partial_json(
+            json!({ "permissions": { "variables": "read" } }),
+        ))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
         .expect(1)
         .mount(&server)

@@ -190,9 +190,21 @@ impl GitHubClient {
         installation_id: u64,
         repository_id: u64,
     ) -> Result<InstallationToken, GitHubError> {
-        let permissions = serde_json::json!({ "variables": "read" });
-        self.repository_token(config, installation_id, repository_id, permissions)
+        // GitHub names this permission `actions_variables` on installations
+        // ("Read access to actions variables"). Older apps are asked with
+        // `variables` if the first name is refused.
+        let permissions = serde_json::json!({ "actions_variables": "read" });
+        match self
+            .repository_token(config, installation_id, repository_id, permissions)
             .await
+        {
+            Err(GitHubError::Api { status: 422, .. }) => {
+                let permissions = serde_json::json!({ "variables": "read" });
+                self.repository_token(config, installation_id, repository_id, permissions)
+                    .await
+            }
+            other => other,
+        }
     }
 
     /// An installation token that can only read one repository's pull
@@ -443,6 +455,21 @@ impl GitHubClient {
             .await?;
         let status = response.status();
         if !status.is_success() {
+            // GitHub's own reason (e.g. which permission it refused) is not
+            // secret and is the only way to tell refusals apart.
+            #[derive(Deserialize)]
+            struct Refusal {
+                message: Option<String>,
+            }
+            let reason = response
+                .json::<Refusal>()
+                .await
+                .ok()
+                .and_then(|r| r.message)
+                .unwrap_or_default();
+            eprintln!(
+                "GitHub refused an installation token ({status}) for {permissions}: {reason}"
+            );
             return Err(GitHubError::Api {
                 status: status.as_u16(),
                 endpoint: path,
