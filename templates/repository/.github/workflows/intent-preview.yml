@@ -1,0 +1,181 @@
+# Intent preview: deploy one commit to the repository's AWS Amplify preview
+# branch, then check that it is healthy.
+#
+# Intent starts this workflow from the default branch. It never checks out or
+# runs the pull request's code: Amplify builds the commit in its own
+# environment, so the AWS credentials here never sit next to untrusted code.
+#
+# Every target is fixed by repository variables a maintainer sets, never by
+# workflow inputs: the app, the branch and the one URL the health check calls.
+#   INTENT_AWS_REGION        e.g. us-east-1
+#   INTENT_PREVIEW_ROLE_ARN  IAM role this workflow assumes through GitHub OIDC
+#   INTENT_AMPLIFY_APP_ID    the preview Amplify app
+#   INTENT_AMPLIFY_BRANCH    the Amplify branch used for previews
+#   INTENT_PREVIEW_URL       that branch's https URL
+#   INTENT_HEALTH_PATH       optional, defaults to /
+
+name: Intent preview
+run-name: "Intent ${{ inputs.tool }} · ${{ inputs.intent_run_id }}/${{ inputs.node_id }} #${{ inputs.attempt }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tool:
+        description: Catalog tool to run
+        required: true
+        type: choice
+        options:
+          - deploy_preview
+          - preview_health
+      sha:
+        description: Commit to deploy or check (full 40-character SHA)
+        required: true
+        type: string
+      intent_run_id:
+        description: Intent run that requested this job
+        required: true
+        type: string
+      node_id:
+        description: Execution graph node
+        required: true
+        type: string
+      attempt:
+        description: Attempt number for this node
+        required: true
+        type: number
+        default: 1
+      deployment_id:
+        description: Amplify job ID from deploy_preview (preview_health only)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  # Lets the job exchange a GitHub OIDC token for short-lived AWS credentials.
+  # No long-lived AWS keys are stored in the repository.
+  id-token: write
+
+concurrency:
+  group: intent-preview-${{ inputs.intent_run_id }}-${{ inputs.node_id }}-${{ inputs.attempt }}
+  cancel-in-progress: false
+
+env:
+  TOOL: ${{ inputs.tool }}
+  SHA: ${{ inputs.sha }}
+  INTENT_RUN_ID: ${{ inputs.intent_run_id }}
+  NODE_ID: ${{ inputs.node_id }}
+  ATTEMPT: ${{ inputs.attempt }}
+  DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+  APP_ID: ${{ vars.INTENT_AMPLIFY_APP_ID }}
+  BRANCH: ${{ vars.INTENT_AMPLIFY_BRANCH }}
+  PREVIEW_URL: ${{ vars.INTENT_PREVIEW_URL }}
+  HEALTH_PATH: ${{ vars.INTENT_HEALTH_PATH || '/' }}
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate inputs and configuration
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character commit SHA"; exit 1; }
+          [[ "$INTENT_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid intent_run_id"; exit 1; }
+          [[ "$NODE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid node_id"; exit 1; }
+          if [[ "$TOOL" == preview_health ]]; then
+            [[ "$DEPLOYMENT_ID" =~ ^[0-9]{1,20}$ ]] || { echo "::error::preview_health needs the deployment_id from deploy_preview"; exit 1; }
+          fi
+          for name in APP_ID BRANCH PREVIEW_URL; do
+            [[ -n "${!name}" ]] || { echo "::error::repository variable for $name is not set"; exit 1; }
+          done
+          [[ "$PREVIEW_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::INTENT_PREVIEW_URL must be an https origin"; exit 1; }
+          [[ "$HEALTH_PATH" =~ ^/[A-Za-z0-9/_.-]*$ ]] || { echo "::error::INTENT_HEALTH_PATH must be a plain path"; exit 1; }
+
+      - name: Get short-lived AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.INTENT_PREVIEW_ROLE_ARN }}
+          aws-region: ${{ vars.INTENT_AWS_REGION }}
+          role-session-name: intent-preview
+
+      - name: Deploy the commit
+        id: deploy
+        if: inputs.tool == 'deploy_preview'
+        run: |
+          job_id=$(aws amplify start-job \
+            --app-id "$APP_ID" --branch-name "$BRANCH" \
+            --job-type RELEASE --commit-id "$SHA" \
+            --job-reason "Intent $INTENT_RUN_ID/$NODE_ID #$ATTEMPT" \
+            --query 'jobSummary.jobId' --output text)
+          echo "Amplify job $job_id started"
+          echo "job_id=$job_id" >> "$GITHUB_OUTPUT"
+
+          # Poll for up to 12 minutes.
+          for _ in $(seq 1 48); do
+            status=$(aws amplify get-job --app-id "$APP_ID" --branch-name "$BRANCH" --job-id "$job_id" \
+              --query 'job.summary.status' --output text)
+            case "$status" in
+              SUCCEED) break ;;
+              FAILED|CANCELLED) echo "::error::Amplify job $job_id ended with $status"; exit 1 ;;
+              *) sleep 15 ;;
+            esac
+          done
+          [[ "$status" == SUCCEED ]] || { echo "::error::Amplify job $job_id did not finish in time"; exit 1; }
+
+      # Health is only meaningful for the deployment that holds this exact
+      # commit, so both tools confirm the Amplify job's commit before passing.
+      - name: Confirm the deployment matches the commit
+        env:
+          # The job just started by deploy_preview, or the one preview_health was given.
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.job_id || inputs.deployment_id }}
+        run: |
+          read -r status commit < <(aws amplify get-job --app-id "$APP_ID" --branch-name "$BRANCH" \
+            --job-id "$DEPLOYMENT_ID" --query '[job.summary.status, job.summary.commitId]' --output text)
+          [[ "$status" == SUCCEED ]] || { echo "::error::deployment $DEPLOYMENT_ID is $status, not SUCCEED"; exit 1; }
+          [[ "$commit" == "$SHA" ]] || { echo "::error::deployment $DEPLOYMENT_ID is commit $commit, not $SHA"; exit 1; }
+          echo "Deployment $DEPLOYMENT_ID serves $SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Only the preapproved URL from repository variables. No redirects are
+      # followed, so the check can't be pointed anywhere else.
+      - name: Check preview health
+        if: inputs.tool == 'preview_health'
+        run: |
+          url="${PREVIEW_URL%/}$HEALTH_PATH"
+          for attempt in 1 2 3 4 5; do
+            result=$(curl --silent --show-error --output /dev/null --proto '=https' --max-redirs 0 \
+              --max-time 10 --write-out '%{http_code} %{time_total}' "$url" || echo "000 0")
+            read -r code seconds <<< "$result"
+            echo "Attempt $attempt: HTTP $code in ${seconds}s"
+            [[ "$code" == 200 ]] && break
+            sleep 10
+          done
+          echo "Health check $url: HTTP $code" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -n --arg url "$url" --arg code "$code" --arg seconds "$seconds" \
+            '{url: $url, http_status: ($code | tonumber), seconds: ($seconds | tonumber)}' > "$RUNNER_TEMP/details.json"
+          [[ "$code" == 200 ]] || { echo "::error::preview is not healthy"; exit 1; }
+
+      - name: Write evidence summary
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.job_id || inputs.deployment_id }}
+        run: |
+          details="$RUNNER_TEMP/details.json"
+          [[ -f "$details" ]] || echo '{}' > "$details"
+          jq -n \
+            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$INTENT_RUN_ID" --arg node "$NODE_ID" \
+            --argjson attempt "$ATTEMPT" --arg status "$STATUS" --arg workflow_run "$WORKFLOW_RUN_ID" \
+            --arg deployment "${DEPLOYMENT_ID:-}" --arg preview_url "$PREVIEW_URL" \
+            --slurpfile details "$details" \
+            '{schema: 1, tool: $tool, sha: $sha, intent_run_id: $run, node_id: $node, attempt: $attempt,
+              workflow_run_id: $workflow_run, status: $status, deployment_id: $deployment,
+              preview_url: $preview_url, details: $details[0]}' \
+            > "$RUNNER_TEMP/intent-evidence.json"
+
+      - name: Upload evidence summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intent-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/intent-evidence.json
+          retention-days: 7

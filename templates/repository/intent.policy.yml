@@ -1,0 +1,40 @@
+# Intent release policy (PRD §8).
+#
+# Intent reads this file from the default branch only, so a pull request can't
+# loosen the policy it is judged by. Change it through review like any code.
+# The planner may add checks but can never remove one required here.
+
+version: 1
+
+release:
+  environment: preview
+
+  # Every run needs passing, verified evidence for each of these on the exact
+  # commit before it can be release-ready.
+  required_checks:
+    - build
+    - unit_tests
+    - dependency_scan
+    - preview_health
+
+  # Extra checks for certain changes. Intent's deterministic classifier decides
+  # whether a condition applies from the changed files; when it is unsure, it
+  # applies the condition.
+  conditions:
+    - when: database_schema_changed
+      require: [migration_compatibility, integration_tests]
+    - when: checkout_api_changed
+      require: [integration_tests]
+
+  # A maintainer approves the exact commit, plan and policy version. Any change
+  # to those afterwards cancels the approval.
+  approval:
+    required_for: release_ready
+    authorized_role: maintainer
+
+  # Starting points for the sandbox, not measured guarantees.
+  limits:
+    max_execution_minutes: 15
+    max_plan_revisions: 3
+    max_transient_retries_per_node: 1
+    max_model_calls: 8

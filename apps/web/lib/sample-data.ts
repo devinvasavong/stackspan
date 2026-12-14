@@ -322,7 +322,7 @@ export const tools: Tool[] = [
   { id: "unit_tests", input: "Repository, SHA", evidence: "Test results", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
   { id: "dependency_scan", input: "Repository, SHA", evidence: "Severity results, scanner metadata", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
   { id: "integration_tests", input: "Repository, SHA, approved suite", evidence: "Integration result", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
-  { id: "migration_compatibility", input: "Repository, SHA, fixture ID", evidence: "Result against disposable DB", workflow: "intent-db.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "migration_compatibility", input: "Repository, SHA, fixture ID", evidence: "Result against disposable DB", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
   { id: "deploy_preview", input: "SHA, artifact, preview target", evidence: "Deployment ID, URL, provenance", workflow: "intent-preview.yml", pinnedRef: "4f2a9c1", enabled: true },
   { id: "preview_health", input: "Deployment ID, preapproved URL", evidence: "HTTP health result", workflow: "intent-preview.yml", pinnedRef: "4f2a9c1", enabled: true },
   { id: "read_job_logs", input: "Provider run ID", evidence: "Sanitized log excerpts", workflow: "API read", pinnedRef: "—", enabled: true },

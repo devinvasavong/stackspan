@@ -23,17 +23,17 @@ pub const REQUIRED_TEMPLATES: &[TemplateRequirement] = &[
     TemplateRequirement {
         path: ".github/workflows/intent-ci.yml",
         purpose: "Build, unit tests, dependency scan and integration tests",
-        remedy: "Add the Intent CI workflow with a workflow_dispatch trigger.",
+        remedy: "Copy templates/repository/.github/workflows/intent-ci.yml from the Intent repository to the default branch.",
     },
     TemplateRequirement {
         path: ".github/workflows/intent-preview.yml",
         purpose: "Preview deployment and health check",
-        remedy: "Add the Intent preview workflow with a workflow_dispatch trigger.",
+        remedy: "Copy templates/repository/.github/workflows/intent-preview.yml from the Intent repository to the default branch.",
     },
     TemplateRequirement {
         path: "intent.policy.yml",
         purpose: "Release policy: required checks, conditions, approval and limits",
-        remedy: "Add a release policy at the repository root.",
+        remedy: "Copy templates/repository/intent.policy.yml from the Intent repository to the root of the default branch.",
     },
 ];
 

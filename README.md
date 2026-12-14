@@ -8,6 +8,7 @@ Intent is an evidence-led release control plane: it proposes and adapts CI plans
 - `crates/intent-core` — Rust domain logic: a fail-closed required-check evaluator and the onboarding template rules.
 - `crates/intent-github` — Rust GitHub App client: install URL, CSRF state, user verification and repository scope. No server or AWS code.
 - `services/api` — Rust HTTP API (axum). Runs on Lambda behind API Gateway, or locally on port 8787. Routes: `GET /health`, `GET /github/install`, `GET /github/setup`, `GET /github/templates`.
+- `templates/repository` — the two workflows and release policy a connected repository needs; see its README.
 - `infra/terraform` — AWS foundation for Amplify Hosting, API Gateway, Lambda, DynamoDB, S3 evidence storage, IAM, and CloudWatch logs.
 - `infra/local` — Docker setup for the AWS Emulator, with AWS telemetry disabled.
 

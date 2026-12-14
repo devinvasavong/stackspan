@@ -1,0 +1,264 @@
+# Intent CI: build, unit tests, dependency scan, integration tests and
+# migration compatibility for one commit.
+#
+# Intent starts this workflow; nobody else needs to. It always runs the copy of
+# this file on the default branch (the trusted revision) and checks out the
+# pull request's commit only as data, so a pull request can't change how
+# it is judged. Keep changes to this file behind code review.
+#
+# Evidence: Intent reads each job's conclusion, the commit SHA and artifact
+# digests from the GitHub API. The intent-evidence JSON uploaded below is a
+# convenience summary. It is produced next to untrusted code, so Intent never
+# treats it as proof on its own.
+
+name: Intent CI
+run-name: "Intent ${{ inputs.tool }} · ${{ inputs.intent_run_id }}/${{ inputs.node_id }} #${{ inputs.attempt }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tool:
+        description: Catalog tool to run
+        required: true
+        type: choice
+        options:
+          - build
+          - unit_tests
+          - dependency_scan
+          - integration_tests
+          - migration_compatibility
+      sha:
+        description: Commit to check (full 40-character SHA)
+        required: true
+        type: string
+      intent_run_id:
+        description: Intent run that requested this job
+        required: true
+        type: string
+      node_id:
+        description: Execution graph node
+        required: true
+        type: string
+      attempt:
+        description: Attempt number for this node
+        required: true
+        type: number
+        default: 1
+      fixture:
+        description: Database fixture for migration_compatibility (db/fixtures/<name>.sql)
+        required: false
+        type: string
+        default: baseline
+
+# The job token can only read the repository. No secrets are used anywhere in
+# this workflow, because the pull request's code runs here.
+permissions:
+  contents: read
+
+# One job per node attempt, even if a dispatch is retried.
+concurrency:
+  group: intent-ci-${{ inputs.intent_run_id }}-${{ inputs.node_id }}-${{ inputs.attempt }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: inputs.tool != 'migration_compatibility'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TOOL: ${{ inputs.tool }}
+      SHA: ${{ inputs.sha }}
+      INTENT_RUN_ID: ${{ inputs.intent_run_id }}
+      NODE_ID: ${{ inputs.node_id }}
+      ATTEMPT: ${{ inputs.attempt }}
+    steps:
+      # Inputs reach scripts only through env vars, never ${{ }} inside `run`,
+      # so a crafted value can't inject shell commands.
+      - name: Validate inputs
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character commit SHA"; exit 1; }
+          [[ "$INTENT_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid intent_run_id"; exit 1; }
+          [[ "$NODE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid node_id"; exit 1; }
+
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          # Don't leave the job token on disk where the checked-out code can read it.
+          persist-credentials: false
+
+      # No dependency cache: these runs execute untrusted code on the default
+      # branch's cache scope, and a poisoned cache would leak into later runs.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      # dependency_scan reads package-lock.json only; it never installs or runs anything.
+      - name: Scan production dependencies
+        if: inputs.tool == 'dependency_scan'
+        run: |
+          set +e
+          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/audit.json"
+          code=$?
+          set -e
+          jq -r '.metadata.vulnerabilities // {} | "Vulnerabilities: critical \(.critical // 0), high \(.high // 0), moderate \(.moderate // 0), low \(.low // 0)"' "$RUNNER_TEMP/audit.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq '{vulnerabilities: (.metadata.vulnerabilities // {}), threshold: "high"}' "$RUNNER_TEMP/audit.json" > "$RUNNER_TEMP/details.json"
+          exit $code
+
+      - name: Install dependencies
+        if: inputs.tool != 'dependency_scan'
+        run: npm ci
+
+      - name: Build
+        if: inputs.tool == 'build'
+        run: npm run build
+
+      - name: Package build output
+        if: inputs.tool == 'build'
+        run: tar --exclude=.next/cache -czf "$RUNNER_TEMP/build.tgz" .next package.json package-lock.json
+
+      - name: Upload build artifact
+        id: artifact
+        if: inputs.tool == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ inputs.sha }}
+          path: ${{ runner.temp }}/build.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Record artifact identity
+        if: inputs.tool == 'build'
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.artifact.outputs.artifact-digest }}
+        run: |
+          jq -n --arg id "$ARTIFACT_ID" --arg digest "$ARTIFACT_DIGEST" \
+            '{artifact_id: $id, artifact_digest: $digest}' > "$RUNNER_TEMP/details.json"
+
+      # A required check must run something. A missing script fails instead of
+      # passing with nothing tested.
+      - name: Unit tests
+        if: inputs.tool == 'unit_tests'
+        run: |
+          node -e 'process.exit(require("./package.json").scripts?.test ? 0 : 1)' \
+            || { echo "::error::package.json has no \"test\" script"; exit 1; }
+          npm test
+
+      - name: Integration tests
+        if: inputs.tool == 'integration_tests'
+        run: |
+          node -e 'process.exit(require("./package.json").scripts?.["test:integration"] ? 0 : 1)' \
+            || { echo "::error::package.json has no \"test:integration\" script"; exit 1; }
+          npm run test:integration
+
+      - name: Write evidence summary
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+        run: |
+          details="$RUNNER_TEMP/details.json"
+          [[ -f "$details" ]] || echo '{}' > "$details"
+          jq -n \
+            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$INTENT_RUN_ID" --arg node "$NODE_ID" \
+            --argjson attempt "$ATTEMPT" --arg status "$STATUS" --arg workflow_run "$WORKFLOW_RUN_ID" \
+            --slurpfile details "$details" \
+            '{schema: 1, tool: $tool, sha: $sha, intent_run_id: $run, node_id: $node, attempt: $attempt,
+              workflow_run_id: $workflow_run, status: $status, details: $details[0]}' \
+            > "$RUNNER_TEMP/intent-evidence.json"
+
+      - name: Upload evidence summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intent-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/intent-evidence.json
+          retention-days: 7
+
+  migration:
+    if: inputs.tool == 'migration_compatibility'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A disposable database that exists only for this job. The password is not
+    # a secret: the container is unreachable from outside the runner.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: intent-disposable
+          POSTGRES_DB: intent_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TOOL: ${{ inputs.tool }}
+      SHA: ${{ inputs.sha }}
+      INTENT_RUN_ID: ${{ inputs.intent_run_id }}
+      NODE_ID: ${{ inputs.node_id }}
+      ATTEMPT: ${{ inputs.attempt }}
+      FIXTURE: ${{ inputs.fixture }}
+      DATABASE_URL: postgres://postgres:intent-disposable@localhost:5432/intent_fixture
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character commit SHA"; exit 1; }
+          [[ "$INTENT_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid intent_run_id"; exit 1; }
+          [[ "$NODE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid node_id"; exit 1; }
+          [[ "$FIXTURE" =~ ^[a-z0-9_-]{1,40}$ ]] || { echo "::error::invalid fixture name"; exit 1; }
+
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Load the fixture
+        run: |
+          fixture="db/fixtures/$FIXTURE.sql"
+          [[ -f "$fixture" ]] || { echo "::error::fixture $fixture not found"; exit 1; }
+          psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file "$fixture"
+
+      - name: Apply migrations
+        run: |
+          node -e 'process.exit(require("./package.json").scripts?.["db:migrate"] ? 0 : 1)' \
+            || { echo "::error::package.json has no \"db:migrate\" script"; exit 1; }
+          npm run db:migrate
+          jq -n --arg fixture "$FIXTURE" '{fixture: $fixture, database: "postgres:17"}' > "$RUNNER_TEMP/details.json"
+
+      - name: Write evidence summary
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+        run: |
+          details="$RUNNER_TEMP/details.json"
+          [[ -f "$details" ]] || echo '{}' > "$details"
+          jq -n \
+            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$INTENT_RUN_ID" --arg node "$NODE_ID" \
+            --argjson attempt "$ATTEMPT" --arg status "$STATUS" --arg workflow_run "$WORKFLOW_RUN_ID" \
+            --slurpfile details "$details" \
+            '{schema: 1, tool: $tool, sha: $sha, intent_run_id: $run, node_id: $node, attempt: $attempt,
+              workflow_run_id: $workflow_run, status: $status, details: $details[0]}' \
+            > "$RUNNER_TEMP/intent-evidence.json"
+
+      - name: Upload evidence summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intent-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/intent-evidence.json
+          retention-days: 7
