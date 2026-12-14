@@ -433,7 +433,7 @@ function SaveOutcome({ outcome, onFocusField }: { outcome: Outcome; onFocusField
       <Notice
         tone="warning"
         role="alert"
-        title={outcome.current ? `Version ${outcome.current} was saved while you were editing` : "Someone saved a newer version"}
+        title={outcome.current ? `Version ${outcome.current} was saved while you were editing` : "The saved versions changed while you were editing"}
         actions={
           <button type="button" className="button button-secondary" onClick={() => window.location.reload()}>
             Reload

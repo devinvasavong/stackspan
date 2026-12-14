@@ -26,7 +26,7 @@ use serde_json::json;
 use super::error;
 use crate::AppState;
 use crate::onboarding::read_repository_policy;
-use crate::session::{OnboardingSession, SESSION_COOKIE};
+use crate::session::OnboardingSession;
 use crate::store::StoreError;
 
 /// Handlers return `Result<Response, Response>`: `?` on an authorization
@@ -165,15 +165,13 @@ fn storage_unavailable() -> Response {
 }
 
 fn current_session(state: &AppState, headers: &HeaderMap) -> Result<OnboardingSession, Response> {
-    super::github::read_cookie(headers, SESSION_COOKIE)
-        .and_then(|value| state.session_key.decode(value))
-        .ok_or_else(|| {
-            error(
-                StatusCode::UNAUTHORIZED,
-                "no_session",
-                "Connect a repository first. Sessions last one hour.",
-            )
-        })
+    super::github::read_session(state, headers).ok_or_else(|| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "no_session",
+            "Connect a repository first. Sessions last one hour.",
+        )
+    })
 }
 
 /// The session must exist and belong to the repository in the URL.

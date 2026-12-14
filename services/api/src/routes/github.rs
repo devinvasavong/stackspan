@@ -61,6 +61,12 @@ pub async fn setup_callback(
     // keep only the last Set-Cookie.
     let mut cookies = vec![(header::SET_COOKIE, clear_state)];
     if let Some(session) = session {
+        // Delete the session cookie older versions set on /github (see read_session).
+        let secure = if state.secure_cookies { "; Secure" } else { "" };
+        cookies.push((
+            header::SET_COOKIE,
+            format!("{SESSION_COOKIE}=; Max-Age=0; Path=/github; HttpOnly; SameSite=Lax{secure}"),
+        ));
         let value = state.session_key.encode(&session);
         cookies.push((
             header::SET_COOKIE,
@@ -168,8 +174,7 @@ pub async fn recheck_templates(State(state): State<AppState>, headers: HeaderMap
     let Some(github) = &state.github else {
         return not_configured();
     };
-    let session =
-        read_cookie(&headers, SESSION_COOKIE).and_then(|value| state.session_key.decode(value));
+    let session = read_session(&state, &headers);
     let Some(session) = session else {
         return error(
             StatusCode::UNAUTHORIZED,
@@ -191,15 +196,30 @@ fn state_cookie(value: &str, max_age: u32, secure: bool) -> String {
 }
 
 /// Finds one cookie in the `Cookie` request header(s).
-pub(super) fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(super) fn read_cookie<'a>(headers: &'a HeaderMap, name: &'a str) -> Option<&'a str> {
+    cookies(headers, name).next()
+}
+
+/// Every value of a cookie. A browser can hold several with one name, set
+/// with different paths, and sends the most specific path first.
+fn cookies<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(key, _)| *key == name)
+        .filter(move |(key, _)| *key == name)
         .map(|(_, value)| value)
+}
+
+/// The onboarding session: the first `intent_session` cookie that verifies.
+///
+/// Older versions set it with `Path=/github`. A browser that still holds one
+/// sends it ahead of the current cookie on `/github/...` requests, so taking
+/// only the first value would reject a valid session.
+pub(super) fn read_session(state: &AppState, headers: &HeaderMap) -> Option<OnboardingSession> {
+    cookies(headers, SESSION_COOKIE).find_map(|value| state.session_key.decode(value))
 }
 
 fn not_configured() -> Response {

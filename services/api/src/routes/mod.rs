@@ -211,6 +211,29 @@ mod tests {
         assert_eq!(wrong_key.status(), StatusCode::UNAUTHORIZED);
     }
 
+    /// A browser that connected with an older version still holds a session
+    /// cookie on `Path=/github`, and sends it first on `/github/...` requests.
+    #[tokio::test]
+    async fn a_stale_cookie_does_not_hide_a_valid_session() {
+        let (_github, app) = mock_github().await;
+        let session = install(&app).await;
+        let stale = SessionKey::new(&[9u8; 32])
+            .unwrap()
+            .encode(&OnboardingSession::new(
+                1,
+                2,
+                "octo/old".into(),
+                "main".into(),
+                "octo".into(),
+            ));
+        let both = format!("intent_session={stale}; {session}");
+        let check = get(app.clone(), "/github/templates", Some(&both)).await;
+        assert_eq!(check.status(), StatusCode::OK);
+        assert_eq!(json_body(check).await["repository"], "octo/storefront");
+        let me = get(app, "/session", Some(&both)).await;
+        assert_eq!(me.status(), StatusCode::OK);
+    }
+
     /// A mock GitHub where `octo` installed the app on `octo/storefront`
     /// (installation 42, repository 7), whose default branch has only
     /// `intent.policy.yml`, and the app wired to it. Keep the server alive for
@@ -301,10 +324,19 @@ mod tests {
             .iter()
             .map(|v| v.to_str().unwrap().to_owned())
             .collect();
-        assert_eq!(cookies.len(), 2, "clears the state and sets the session");
+        assert_eq!(
+            cookies.len(),
+            3,
+            "clears the state and the legacy /github session, sets the session"
+        );
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.starts_with("intent_session=; Max-Age=0; Path=/github"))
+        );
         cookies
             .iter()
-            .find(|c| c.starts_with("intent_session="))
+            .find(|c| c.starts_with("intent_session=") && !c.contains("Max-Age=0"))
             .and_then(|c| c.split(';').next())
             .unwrap()
             .to_owned()

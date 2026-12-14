@@ -93,9 +93,9 @@ impl PolicyStore {
         };
 
         let config = aws_config::load_from_env().await;
-        let store = DynamoStore::new(Client::new(&config), table);
+        let store = DynamoStore::local(Client::new(&config), table);
         match store.ensure_table().await {
-            Ok(()) => {
+            Ok(_) => {
                 println!(
                     "policy versions: DynamoDB table {} at {endpoint}",
                     store.table
@@ -133,7 +133,7 @@ impl PolicyStore {
     ) -> Result<StoredPolicy, StoreError> {
         let next = |version: Option<u32>| StoredPolicy {
             version: version.unwrap_or(0) + 1,
-            created_by,
+            created_by: created_by.clone(),
             created_at: now(),
             policy: policy.document().clone(),
         };
@@ -196,6 +196,9 @@ impl MemoryStore {
 pub struct DynamoStore {
     client: Client,
     table: String,
+    /// Local development (AWS Emulator): a missing table is recreated, because
+    /// the emulator loses everything when it restarts. Never on AWS.
+    local: bool,
 }
 
 const POLICY_PREFIX: &str = "POLICY#";
@@ -220,30 +223,62 @@ fn sort_key(version: u32) -> AttributeValue {
 
 impl DynamoStore {
     pub fn new(client: Client, table: String) -> Self {
-        Self { client, table }
+        Self {
+            client,
+            table,
+            local: false,
+        }
+    }
+
+    /// A store that recreates its table when it disappears; local only.
+    pub fn local(client: Client, table: String) -> Self {
+        Self {
+            local: true,
+            ..Self::new(client, table)
+        }
+    }
+
+    /// After a failure: if this is a local store whose table is gone, create
+    /// it again and say so, so the caller can retry once.
+    async fn recreated_table(&self) -> bool {
+        self.local && matches!(self.ensure_table().await, Ok(true))
     }
 
     /// Local development only: creates the table, with the same keys as
     /// infra/terraform/main.tf, if it does not exist yet.
-    async fn ensure_table(&self) -> Result<(), ()> {
+    /// Returns whether it had to create the table.
+    async fn ensure_table(&self) -> Result<bool, ()> {
         use aws_sdk_dynamodb::types::{
             AttributeDefinition, BillingMode, KeySchemaElement, KeyType, ScalarAttributeType,
         };
-        let described = self
-            .client
-            .describe_table()
-            .table_name(&self.table)
-            .send()
-            .await;
-        match described {
-            Ok(_) => return Ok(()),
-            Err(err)
-                if err
-                    .as_service_error()
-                    .is_some_and(|e| e.is_resource_not_found_exception()) => {}
-            Err(err) => {
-                unavailable("reach the table", &err);
-                return Err(());
+        // A table being deleted still answers for a moment; wait it out (5 s at
+        // most) so it can be created again.
+        for _ in 0..20 {
+            let described = self
+                .client
+                .describe_table()
+                .table_name(&self.table)
+                .send()
+                .await;
+            match described {
+                Ok(output)
+                    if output.table().and_then(|t| t.table_status())
+                        == Some(&aws_sdk_dynamodb::types::TableStatus::Deleting) =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                Ok(_) => return Ok(false),
+                Err(err)
+                    if err
+                        .as_service_error()
+                        .is_some_and(|e| e.is_resource_not_found_exception()) =>
+                {
+                    break;
+                }
+                Err(err) => {
+                    unavailable("reach the table", &err);
+                    return Err(());
+                }
             }
         }
         let attribute = |name: &str| {
@@ -273,11 +308,39 @@ impl DynamoStore {
             .map_err(|err| {
                 unavailable("create the table", &err);
             })?;
-        println!("policy versions: created table {}", self.table);
-        Ok(())
+        // Queries fail with "not found" until the new table is active.
+        for _ in 0..40 {
+            let status = self
+                .client
+                .describe_table()
+                .table_name(&self.table)
+                .send()
+                .await
+                .ok()
+                .and_then(|output| output.table().and_then(|t| t.table_status().cloned()));
+            if status == Some(aws_sdk_dynamodb::types::TableStatus::Active) {
+                println!("policy versions: created table {}", self.table);
+                return Ok(true);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        eprintln!(
+            "DynamoDB: table {} was created but never became active",
+            self.table
+        );
+        Err(())
     }
 
     async fn list(&self, repository_id: u64) -> Result<Vec<StoredPolicy>, StoreError> {
+        match self.list_once(repository_id).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.list_once(repository_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn list_once(&self, repository_id: u64) -> Result<Vec<StoredPolicy>, StoreError> {
         // The paginator follows `LastEvaluatedKey` until every page is read.
         let items: Vec<_> = self
             .versions_query(repository_id)
@@ -322,7 +385,25 @@ impl DynamoStore {
         &self,
         repository_id: u64,
         expected_current: Option<u32>,
-        next: impl FnOnce(Option<u32>) -> StoredPolicy,
+        next: impl Fn(Option<u32>) -> StoredPolicy,
+    ) -> Result<StoredPolicy, StoreError> {
+        match self
+            .create_once(repository_id, expected_current, &next)
+            .await
+        {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.create_once(repository_id, expected_current, &next)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    async fn create_once(
+        &self,
+        repository_id: u64,
+        expected_current: Option<u32>,
+        next: &impl Fn(Option<u32>) -> StoredPolicy,
     ) -> Result<StoredPolicy, StoreError> {
         let current = self.current(repository_id).await?;
         if current != expected_current {
@@ -488,7 +569,7 @@ mod tests {
         let config = aws_config::load_from_env().await;
         let client = Client::new(&config);
         let table = format!("intent-test-{}", now());
-        let dynamo = DynamoStore::new(client.clone(), table.clone());
+        let dynamo = DynamoStore::local(client.clone(), table.clone());
         dynamo.ensure_table().await.unwrap();
         dynamo.ensure_table().await.unwrap();
         let store = PolicyStore::DynamoDb(dynamo);
@@ -505,6 +586,17 @@ mod tests {
             "{a:?} {b:?}"
         );
         assert_eq!(store.list(9).await.unwrap().len(), 1);
+
+        // The emulator restarted (the table is gone): the store recreates it.
+        client
+            .delete_table()
+            .table_name(&table)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(store.list(9).await.unwrap(), vec![]);
+        let fresh = store.create(9, None, policy(), "a".into()).await;
+        assert_eq!(fresh.unwrap().version, 1);
 
         client
             .delete_table()

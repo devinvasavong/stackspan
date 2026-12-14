@@ -19,7 +19,7 @@ lambda_http = "0.13"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 tower-http = { version = "0.6", features = ["cors"] }
 
 [dev-dependencies]
