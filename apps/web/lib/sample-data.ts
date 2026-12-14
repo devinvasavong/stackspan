@@ -9,7 +9,6 @@ import type {
   PlanNode,
   PolicyVersion,
   Preview,
-  Repository,
   Run,
   Tool,
 } from "./types";
@@ -20,37 +19,6 @@ export const workspace = {
   plan: "Demo",
   user: { name: "Demo maintainer", initials: "DM", role: "maintainer" as const },
 };
-
-export const repositories: Repository[] = [
-  {
-    id: "repo_checkout",
-    fullName: "intent-sandbox/checkout-service",
-    defaultBranch: "main",
-    installation: "installed",
-    trustedWorkflowRef: "intent-ci.yml@4f2a9c1",
-    previewTarget: "amplify:checkout-preview",
-    templates: [
-      { name: ".github/workflows/intent-ci.yml", present: true },
-      { name: ".github/workflows/intent-preview.yml", present: true },
-      { name: "intent.policy.yml", present: true },
-    ],
-    policyVersion: 3,
-  },
-  {
-    id: "repo_storefront",
-    fullName: "intent-sandbox/storefront-web",
-    defaultBranch: "main",
-    installation: "installed",
-    trustedWorkflowRef: "intent-ci.yml@4f2a9c1",
-    previewTarget: "amplify:storefront-preview",
-    templates: [
-      { name: ".github/workflows/intent-ci.yml", present: true },
-      { name: ".github/workflows/intent-preview.yml", present: false },
-      { name: "intent.policy.yml", present: true },
-    ],
-    policyVersion: 2,
-  },
-];
 
 const n = (node: Omit<PlanNode, "addedInRevision"> & { addedInRevision?: number }): PlanNode => ({
   addedInRevision: 1,
@@ -265,7 +233,6 @@ export const runs: Run[] = [
 ];
 
 export const getRun = (id: string) => runs.find((run) => run.id === id);
-export const getRepository = (id: string) => repositories.find((repo) => repo.id === id);
 
 export const policyVersions: PolicyVersion[] = [
   {

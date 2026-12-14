@@ -1,4 +1,5 @@
 pub mod change_analysis;
+pub mod dispatch;
 pub mod onboarding;
 pub mod plan;
 pub mod policy;

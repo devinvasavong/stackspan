@@ -7,22 +7,27 @@ import { useRepository } from "@/lib/use-repository";
 import { PageHeader } from "../ui/page-header";
 import { ConnectFirst, LoadError, TableSkeleton } from "../ui/live-states";
 import { Status } from "../ui/status";
+import type { Tone } from "@/lib/status";
 
-export const runState: Record<LiveRun["status"], { label: string; tone: "pending" | "neutral" | "success" | "danger" }> = {
+export const runState: Record<LiveRun["status"], { label: string; tone: Tone }> = {
   queued: { label: "Queued", tone: "pending" },
   analyzed: { label: "Analyzed", tone: "pending" },
   analysis_failed: { label: "Analysis failed", tone: "danger" },
   planned: { label: "Planned", tone: "pending" },
+  dispatching: { label: "Dispatching", tone: "progress" },
+  executing: { label: "Executing", tone: "progress" },
+  dispatch_failed: { label: "Dispatch failed", tone: "danger" },
   superseded: { label: "Superseded", tone: "neutral" },
 };
 
-const filters: { key: string; label: string; status?: LiveRun["status"] }[] = [
+const filters: { key: string; label: string; statuses?: LiveRun["status"][] }[] = [
   { key: "all", label: "All" },
-  { key: "queued", label: "Queued", status: "queued" },
-  { key: "analyzed", label: "Analyzed", status: "analyzed" },
-  { key: "planned", label: "Planned", status: "planned" },
-  { key: "failed", label: "Failed", status: "analysis_failed" },
-  { key: "superseded", label: "Superseded", status: "superseded" },
+  { key: "queued", label: "Queued", statuses: ["queued"] },
+  { key: "analyzed", label: "Analyzed", statuses: ["analyzed"] },
+  { key: "planned", label: "Planned", statuses: ["planned"] },
+  { key: "executing", label: "Executing", statuses: ["dispatching", "executing"] },
+  { key: "failed", label: "Failed", statuses: ["analysis_failed", "dispatch_failed"] },
+  { key: "superseded", label: "Superseded", statuses: ["superseded"] },
 ];
 
 /** Runs created from the connected repository's pull request events. */
@@ -56,8 +61,8 @@ export function LiveRuns({ filter }: { filter: string }) {
   }
 
   const runs = state.data.runs;
-  const matches = (status?: LiveRun["status"]) => (status ? runs.filter((r) => r.status === status) : runs);
-  const visible = matches(active.status);
+  const matches = (statuses?: LiveRun["status"][]) => (statuses ? runs.filter((r) => statuses.includes(r.status)) : runs);
+  const visible = matches(active.statuses);
 
   return (
     <>
@@ -80,7 +85,7 @@ export function LiveRuns({ filter }: { filter: string }) {
                 href={f.key === "all" ? routes.runs : `${routes.runs}?status=${f.key}`}
                 aria-current={f.key === active.key ? "page" : undefined}
               >
-                {f.label} <span className="count">{matches(f.status).length}</span>
+                {f.label} <span className="count">{matches(f.statuses).length}</span>
               </Link>
             ))}
           </nav>

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::webhook::PullRequestEvent;
 use intent_core::change_analysis::ChangeAnalysis;
+use intent_core::dispatch::Job;
 use intent_core::plan::CompiledPlan;
 
 /// One saved version. Never changed after it is created.
@@ -226,8 +227,14 @@ pub enum RunState {
     Analyzed,
     /// Change analysis couldn't run; `analysis_error` says why. Can be retried.
     AnalysisFailed,
-    /// A compiled plan is ready; dispatching it (FR-07) comes next.
+    /// A compiled plan is ready to dispatch.
     Planned,
+    /// Being dispatched right now; claimed so no two dispatches overlap.
+    Dispatching,
+    /// Jobs are running in GitHub Actions.
+    Executing,
+    /// No job could be started; `dispatch_error` says why. Can be retried.
+    DispatchFailed,
     /// A newer commit on the same pull request replaced this one.
     Superseded,
 }
@@ -259,6 +266,13 @@ pub struct StoredRun {
     pub analysis_error: Option<String>,
     #[serde(default)]
     pub plan: Option<CompiledPlan>,
+    /// The repository's default branch when the run started.
+    #[serde(default)]
+    pub base_ref: String,
+    #[serde(default)]
+    pub jobs: Vec<Job>,
+    #[serde(default)]
+    pub dispatch_error: Option<String>,
 }
 
 impl StoredRun {
@@ -280,6 +294,9 @@ impl StoredRun {
             analysis: None,
             analysis_error: None,
             plan: None,
+            base_ref: event.default_branch.clone(),
+            jobs: Vec::new(),
+            dispatch_error: None,
         }
     }
 }
@@ -389,6 +406,34 @@ impl Store {
                 Ok(Some(run.clone()))
             }
             Self::DynamoDb(store) => store.finish_plan(repository_id, run_id, &plan).await,
+        }
+    }
+
+    /// Applies `change` only if the run's status is in `from`, atomically:
+    /// two callers can't both move a run out of the same state.
+    pub async fn transition(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        from: &'static [RunState],
+        change: &(dyn Fn(&mut StoredRun) + Send + Sync),
+    ) -> Result<Transition, StoreError> {
+        match self {
+            Self::Memory(store) => {
+                let mut runs = store.runs.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(run) = runs
+                    .get_mut(&repository_id)
+                    .and_then(|list| list.iter_mut().find(|run| run.id == run_id))
+                else {
+                    return Ok(Transition::Missing);
+                };
+                if !from.contains(&run.status) {
+                    return Ok(Transition::Unchanged(run.clone()));
+                }
+                change(run);
+                Ok(Transition::Changed(run.clone()))
+            }
+            Self::DynamoDb(store) => store.transition(repository_id, run_id, from, change).await,
         }
     }
 
@@ -1083,6 +1128,30 @@ impl DynamoStore {
         }
     }
 
+    async fn transition(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        from: &'static [RunState],
+        change: &(dyn Fn(&mut StoredRun) + Send + Sync),
+    ) -> Result<Transition, StoreError> {
+        let Some(mut run) = self.run(repository_id, run_id).await? else {
+            return Ok(Transition::Missing);
+        };
+        if !from.contains(&run.status) {
+            return Ok(Transition::Unchanged(run));
+        }
+        change(&mut run);
+        if self.put_run_if(&run, Expect::Status(from)).await? {
+            Ok(Transition::Changed(run))
+        } else {
+            Ok(match self.run(repository_id, run_id).await? {
+                Some(run) => Transition::Unchanged(run),
+                None => Transition::Missing,
+            })
+        }
+    }
+
     async fn finish_plan(
         &self,
         repository_id: u64,
@@ -1200,6 +1269,15 @@ impl DynamoStore {
     }
 }
 
+/// What `Store::transition` did.
+#[derive(Debug)]
+pub enum Transition {
+    Changed(StoredRun),
+    /// The run wasn't in an allowed state (or another caller moved it first).
+    Unchanged(StoredRun),
+    Missing,
+}
+
 /// A plan replaces only an analyzed run's wait: never a superseded run.
 const PLANNABLE: &[RunState] = &[RunState::Analyzed];
 
@@ -1219,6 +1297,9 @@ fn status_name(status: RunState) -> &'static str {
         RunState::AnalysisFailed => "analysis_failed",
         RunState::Superseded => "superseded",
         RunState::Planned => "planned",
+        RunState::Dispatching => "dispatching",
+        RunState::Executing => "executing",
+        RunState::DispatchFailed => "dispatch_failed",
     }
 }
 
@@ -1303,6 +1384,7 @@ mod tests {
             head_ref: "f".into(),
             sender: "octo".into(),
             installation_id: 1,
+            default_branch: "main".into(),
         };
         let first_head = store
             .record_pull_request(event(&"a".repeat(40)))

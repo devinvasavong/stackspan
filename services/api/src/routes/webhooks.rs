@@ -11,6 +11,7 @@ use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
 use crate::analysis::analyze_run;
+use crate::dispatcher::dispatch_ready;
 use crate::planner::plan_and_save;
 use crate::webhook::{PullRequestDelivery, parse_pull_request, signature_matches};
 
@@ -113,6 +114,11 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
                 tokio::spawn(async move {
                     if plan_and_save(&state, repository_id, &run_id).await.is_err() {
                         eprintln!("planning run {run_id} failed to save");
+                    } else if dispatch_ready(&state, repository_id, &run_id, None)
+                        .await
+                        .is_err()
+                    {
+                        eprintln!("dispatching run {run_id} failed to save");
                     }
                 });
             } else if plan_and_save(&state, run.repository_id, &run.id)
@@ -120,6 +126,17 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
                 .is_ok()
             {
                 analysis = "planned";
+                // Dispatch calls GitHub once per ready node: after the answer.
+                let state = state.clone();
+                let (repository_id, run_id) = (run.repository_id, run.id.clone());
+                tokio::spawn(async move {
+                    if dispatch_ready(&state, repository_id, &run_id, None)
+                        .await
+                        .is_err()
+                    {
+                        eprintln!("dispatching run {run_id} failed to save");
+                    }
+                });
             }
         }
     }

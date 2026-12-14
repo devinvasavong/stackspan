@@ -41,6 +41,9 @@ pub struct PullRequestEvent {
     /// from it. 0 for events saved before this was recorded.
     #[serde(default)]
     pub installation_id: u64,
+    /// Workflows are dispatched on this branch: the trusted revision.
+    #[serde(default)]
+    pub default_branch: String,
 }
 
 /// What a `pull_request` delivery means for Intent.
@@ -83,6 +86,8 @@ struct Head {
 struct Repository {
     id: u64,
     full_name: String,
+    #[serde(default)]
+    default_branch: String,
 }
 #[derive(Deserialize)]
 struct Login {
@@ -103,6 +108,7 @@ pub fn parse_pull_request(body: &[u8]) -> Option<PullRequestDelivery> {
     Some(PullRequestDelivery::Run(Box::new(PullRequestEvent {
         repository_id: payload.repository.id,
         repository: payload.repository.full_name,
+        default_branch: payload.repository.default_branch,
         number: payload.pull_request.number,
         action: payload.action,
         title: payload.pull_request.title,
@@ -131,7 +137,7 @@ pub(crate) mod tests {
         serde_json::to_vec(&serde_json::json!({
             "action": action,
             "pull_request": { "number": number, "title": "Add search", "head": { "sha": sha, "ref": "feature/search" } },
-            "repository": { "id": 7, "full_name": "octo/app" },
+            "repository": { "id": 7, "full_name": "octo/app", "default_branch": "main" },
             "sender": { "login": "octo" },
             "installation": { "id": 42 }
         }))

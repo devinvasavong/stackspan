@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { api, type ChangeAnalysis, type CompiledPlan, type LiveRun } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { api, type ChangeAnalysis, type CompiledPlan, type Job, type LiveRun } from "@/lib/api";
 import { routes } from "@/lib/routes";
 import { useRepository } from "@/lib/use-repository";
 import { Card } from "../ui/card";
@@ -10,6 +10,7 @@ import { ConnectFirst, LoadError, TableSkeleton } from "../ui/live-states";
 import { Notice } from "../ui/notice";
 import { PageHeader } from "../ui/page-header";
 import { Badge, Status } from "../ui/status";
+import type { Tone } from "@/lib/status";
 import { toast } from "../ui/toast";
 import { runState, triggerLabel } from "./live-runs";
 
@@ -32,6 +33,26 @@ const kindLabels: Record<ChangeAnalysis["files"][number]["kind"], string> = {
 export function LiveRunDetail({ runId }: { runId: string }) {
   const [state, reload] = useRepository((session) => api.run(session.repository_id, runId));
   const [updated, setUpdated] = useState<LiveRun | null>(null);
+  const current = state.kind === "ready" ? (updated?.id === runId ? updated : state.data.run) : null;
+  const settling = current?.status === "dispatching" || current?.status === "analyzed";
+  const repositoryId = state.kind === "ready" ? state.session.repository_id : null;
+
+  // Planning (with a model) and dispatch finish after the webhook replies:
+  // check back quietly until the run settles, for at most a minute.
+  useEffect(() => {
+    if (!settling || repositoryId === null) return;
+    let tries = 0;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (++tries > 30) clearInterval(timer);
+      const result = await api.run(repositoryId, runId);
+      if (!stopped && result.ok) setUpdated(result.data.run);
+    }, 2000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [settling, repositoryId, runId]);
 
   if (state.kind === "loading") {
     return (
@@ -72,7 +93,7 @@ export function LiveRunDetail({ runId }: { runId: string }) {
     );
   }
 
-  const run = updated?.id === runId ? updated : state.data.run;
+  const run = current ?? state.data.run;
   const status = runState[run.status];
   const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(run.created_at * 1000));
   const pullUrl = `https://github.com/${run.repository}/pull/${run.number}`;
@@ -97,7 +118,7 @@ export function LiveRunDetail({ runId }: { runId: string }) {
 
       <RunNotice run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
 
-      {run.plan && <PlanView plan={run.plan} />}
+      {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} />}
 
       {run.analysis && <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} />}
 
@@ -115,6 +136,12 @@ export function LiveRunDetail({ runId }: { runId: string }) {
           </dd>
           <dt>Started</dt>
           <dd>{time}</dd>
+          {run.base_ref ? (
+            <>
+              <dt>Workflows run on</dt>
+              <dd className="mono">{run.base_ref}</dd>
+            </>
+          ) : null}
           <dt>Run id</dt>
           <dd className="mono">{run.id}</dd>
         </dl>
@@ -154,6 +181,20 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
     setFailure(null);
     onUpdated(result.data.run);
     if (result.data.run.plan) toast(`Planned ${result.data.run.plan.nodes.length} checks`);
+  }
+
+  async function dispatch() {
+    if (working) return;
+    setWorking(true);
+    const result = await api.dispatchRun(repositoryId, run.id);
+    setWorking(false);
+    if (!result.ok) {
+      setFailure(result.data.message);
+      return;
+    }
+    setFailure(null);
+    onUpdated(result.data.run);
+    if (result.data.run.status === "executing") toast("Checks dispatched to GitHub Actions");
   }
 
   if (run.superseded_by) {
@@ -212,11 +253,54 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
       </Notice>
     );
   }
+  if (run.status === "dispatching") {
+    return (
+      <Notice tone="info" title="Dispatching checks">
+        Intent is starting the plan&apos;s first checks in GitHub Actions.
+      </Notice>
+    );
+  }
+  if (run.status === "executing") {
+    const running = run.jobs.filter((j) => j.status === "dispatched").length;
+    return (
+      <Notice tone="info" title="Checks are running in GitHub Actions">
+        {running === 1 ? "1 workflow was" : `${running} workflows were`} dispatched on {run.base_ref}. Later checks start when the ones they wait on finish.
+      </Notice>
+    );
+  }
+  const failed = run.status === "dispatch_failed";
   return (
-    <Notice tone="info" title="Ready to run">
-      The plan is validated. Dispatching its checks to GitHub Actions is the next step being built.
+    <Notice
+      tone={failed ? "danger" : "info"}
+      role={failure ? "alert" : undefined}
+      title={failed ? "GitHub didn't start the checks" : "Ready to dispatch"}
+      actions={
+        <button type="button" className="button button-primary" onClick={dispatch} aria-disabled={working || undefined}>
+          {working ? <span className="button-spinner" aria-hidden="true" /> : null}
+          {working ? "Dispatching…" : failed ? "Dispatch again" : "Dispatch"}
+        </button>
+      }
+    >
+      {failure ?? run.dispatch_error ?? "The plan is validated. Dispatching starts its first checks as GitHub Actions workflows on the default branch."}
     </Notice>
   );
+}
+
+const jobStates: Record<Job["status"], { label: string; tone: Tone }> = {
+  dispatched: { label: "Running", tone: "progress" },
+  dispatch_failed: { label: "Not started", tone: "danger" },
+  succeeded: { label: "Passed", tone: "success" },
+  failed: { label: "Failed", tone: "danger" },
+};
+
+/** The newest attempt for each node. */
+function latestJobs(jobs: Job[]) {
+  const latest = new Map<string, Job>();
+  for (const job of jobs) {
+    const seen = latest.get(job.node_id);
+    if (!seen || job.attempt > seen.attempt) latest.set(job.node_id, job);
+  }
+  return latest;
 }
 
 function AnalysisView({ analysis, repository, sha }: { analysis: ChangeAnalysis; repository: string; sha: string }) {
@@ -328,7 +412,8 @@ function originLabel(origin: CompiledPlan["nodes"][number]["origin"]) {
 }
 
 /** The execution graph (FR-06): stages by dependency depth, then each node. */
-function PlanView({ plan }: { plan: CompiledPlan }) {
+function PlanView({ plan, jobs }: { plan: CompiledPlan; jobs: Job[] }) {
+  const latest = latestJobs(jobs);
   const depth = new Map<string, number>();
   for (const node of plan.nodes) {
     depth.set(node.id, node.depends_on.reduce((d, dep) => Math.max(d, (depth.get(dep) ?? 0) + 1), 0));
@@ -352,6 +437,8 @@ function PlanView({ plan }: { plan: CompiledPlan }) {
               <ul className="plan-nodes">
                 {stage.map((node) => {
                   const origin = originLabel(node.origin);
+                  const job = latest.get(node.id);
+                  const jobState = job ? jobStates[job.status] : null;
                   return (
                     <li key={node.id} className="plan-node">
                       <div className="plan-node-head">
@@ -362,6 +449,20 @@ function PlanView({ plan }: { plan: CompiledPlan }) {
                       {node.depends_on.length > 0 && (
                         <p className="plan-node-deps">After {node.depends_on.map((d) => toolLabels[d] ?? d).join(", ")}</p>
                       )}
+                      {job && jobState ? (
+                        <div className="plan-node-job">
+                          <Status tone={jobState.tone} label={jobState.label} />
+                          {job.attempt > 1 ? <span className="muted">Attempt {job.attempt}</span> : null}
+                          {job.html_url ? (
+                            <a className="text-link" href={job.html_url} target="_blank" rel="noreferrer">
+                              Workflow run
+                            </a>
+                          ) : (
+                            <span className="mono muted">{job.workflow}</span>
+                          )}
+                        </div>
+                      ) : null}
+                      {job?.error ? <p className="plan-node-error">{job.error}</p> : null}
                     </li>
                   );
                 })}

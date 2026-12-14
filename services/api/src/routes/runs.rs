@@ -11,6 +11,7 @@ use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
 use crate::analysis::analyze_run;
+use crate::dispatcher::dispatch_ready;
 use crate::planner::plan_and_save;
 use crate::store::{RunState, is_run_id};
 
@@ -113,6 +114,42 @@ pub async fn plan(
         );
     }
     match plan_and_save(&state, repository_id, &run_id).await {
+        Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
+        Ok(None) => error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "There's no run with that id in this repository.",
+        ),
+        Err(_) => storage_unavailable(),
+    }
+}
+
+/// `POST /repositories/{id}/runs/{run_id}/dispatch`: starts the plan's ready
+/// checks with the session's installation. Safe to repeat.
+pub async fn dispatch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repository_id, run_id)): Path<(u64, String)>,
+) -> Response {
+    let session = match authorize(&state, &headers, repository_id) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !is_run_id(&run_id) {
+        return error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "There's no run with that id in this repository.",
+        );
+    }
+    match dispatch_ready(
+        &state,
+        repository_id,
+        &run_id,
+        Some(session.installation_id),
+    )
+    .await
+    {
         Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
         Ok(None) => error(
             StatusCode::NOT_FOUND,

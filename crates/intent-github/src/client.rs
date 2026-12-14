@@ -257,6 +257,67 @@ impl GitHubClient {
         })
     }
 
+    /// An installation token that can only run one repository's workflows.
+    /// GitHub refuses it (422) until the app has Actions: Read and write.
+    pub async fn actions_token(
+        &self,
+        config: &GitHubAppConfig,
+        installation_id: u64,
+        repository_id: u64,
+    ) -> Result<InstallationToken, GitHubError> {
+        let permissions = serde_json::json!({ "actions": "write" });
+        self.repository_token(config, installation_id, repository_id, permissions)
+            .await
+    }
+
+    /// Starts `workflow` (a file in `.github/workflows`) on `git_ref` with
+    /// `inputs`. Returns the new workflow run when GitHub reports it.
+    pub async fn dispatch_workflow(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        workflow: &str,
+        git_ref: &str,
+        inputs: &std::collections::BTreeMap<&str, String>,
+    ) -> Result<Option<DispatchedRun>, GitHubError> {
+        let (owner, name) = split_full_name(full_name)?;
+        let file_ok = workflow.ends_with(".yml")
+            && workflow.len() <= 64
+            && workflow
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
+        let ref_ok = !git_ref.is_empty()
+            && !git_ref.contains("..")
+            && git_ref
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'));
+        if !file_ok || !ref_ok {
+            return Err(GitHubError::InvalidRepositoryName(format!(
+                "{workflow}@{git_ref}"
+            )));
+        }
+        let path = format!("repos/{owner}/{name}/actions/workflows/{workflow}/dispatches");
+        let url = self.api_base.join(&path).expect("valid path");
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(token.0.expose())
+            .json(&serde_json::json!({ "ref": git_ref, "inputs": inputs, "return_run_details": true }))
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(GitHubError::Api {
+                status: status.as_u16(),
+                endpoint: path,
+            });
+        }
+        if status.as_u16() == 204 {
+            return Ok(None);
+        }
+        Ok(response.json::<DispatchedRun>().await.ok())
+    }
+
     async fn repository_token(
         &self,
         config: &GitHubAppConfig,
@@ -486,4 +547,11 @@ pub struct PullRequestFiles {
     pub head_sha: String,
     pub changed_files: u64,
     pub files: Vec<PullRequestFile>,
+}
+
+/// GitHub's answer to a dispatch with `return_run_details`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DispatchedRun {
+    pub workflow_run_id: u64,
+    pub html_url: String,
 }

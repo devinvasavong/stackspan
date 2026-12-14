@@ -300,14 +300,6 @@ pub fn compile(ctx: &PlanContext, proposal: Option<&PlanProposal>, planner: &str
             None => break,
         }
     }
-    let estimated_minutes = estimate(nodes.keys());
-    let within_limits = estimated_minutes <= limit;
-    if !within_limits {
-        corrections.push(format!(
-            "The required checks need about {estimated_minutes} minutes, over the policy's {limit}-minute limit. Raise the limit or the run can't start."
-        ));
-    }
-
     // 5. Edges: catalog ordering always; proposed edges only if they keep the
     //    graph acyclic.
     let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
@@ -327,15 +319,28 @@ pub fn compile(ctx: &PlanContext, proposal: Option<&PlanProposal>, planner: &str
         }
         let mut trial = edges.clone();
         trial.insert((from.clone(), to.clone()));
-        if order(nodes.keys(), &trial).is_some() {
-            edges = trial;
-        } else {
+        let names: BTreeSet<String> = nodes.keys().cloned().collect();
+        if order(nodes.keys(), &trial).is_none() {
             corrections.push(format!(
                 "Ignored “{to}” waiting for “{from}”: it would create a cycle."
             ));
+        } else if longest(&names, &trial) > limit.max(longest(&names, &edges)) {
+            corrections.push(format!(
+                "Ignored “{to}” waiting for “{from}”: it would push the run past the {limit}-minute limit."
+            ));
+        } else {
+            edges = trial;
         }
     }
     let ordered = order(nodes.keys(), &edges).expect("catalog ordering is acyclic");
+    let estimated_minutes = longest(&nodes.keys().cloned().collect(), &edges);
+    debug_assert!(estimated_minutes >= estimate(nodes.keys()));
+    let within_limits = estimated_minutes <= limit;
+    if !within_limits {
+        corrections.push(format!(
+            "The required checks need about {estimated_minutes} minutes, over the policy's {limit}-minute limit. Raise the limit or the run can't start."
+        ));
+    }
 
     let nodes: Vec<PlanNode> = ordered
         .into_iter()
@@ -370,10 +375,38 @@ pub fn compile(ctx: &PlanContext, proposal: Option<&PlanProposal>, planner: &str
     }
 }
 
-/// Estimated minutes along the plan's longest chain would be tighter, but
-/// runners may serialize work; the sum is the safe bound.
+/// Minutes along the longest dependency chain: independent jobs run in
+/// parallel in GitHub Actions, so that chain is the run's duration.
 fn estimate<'a>(names: impl Iterator<Item = &'a String>) -> u32 {
-    names.filter_map(|n| tool(n)).map(|t| t.minutes).sum()
+    let names: BTreeSet<String> = names.cloned().collect();
+    longest(&names, &catalog_edges(&names))
+}
+
+fn catalog_edges(names: &BTreeSet<String>) -> BTreeSet<(String, String)> {
+    let mut edges = BTreeSet::new();
+    for name in names {
+        for before in tool(name).map_or(&[][..], |t| t.after) {
+            if names.contains(*before) {
+                edges.insert(((*before).to_string(), name.clone()));
+            }
+        }
+    }
+    edges
+}
+
+fn longest(names: &BTreeSet<String>, edges: &BTreeSet<(String, String)>) -> u32 {
+    let Some(ordered) = order(names.iter(), edges) else { return u32::MAX };
+    let mut finish: BTreeMap<&str, u32> = BTreeMap::new();
+    for name in &ordered {
+        let start = edges
+            .iter()
+            .filter(|(_, to)| to == name)
+            .map(|(from, _)| finish.get(from.as_str()).copied().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        finish.insert(name, start + tool(name).map_or(0, |t| t.minutes));
+    }
+    finish.into_values().max().unwrap_or(0)
 }
 
 /// Kahn's algorithm, ties broken by catalog order so plans are stable.
@@ -535,7 +568,7 @@ mod tests {
     fn the_time_limit_drops_optional_work_first() {
         let mut policy = policy();
         policy.release.required_checks = vec!["build".into()];
-        policy.release.limits.max_execution_minutes = 10;
+        policy.release.limits.max_execution_minutes = 9;
         let wide = proposal(serde_json::json!({ "nodes": [
             { "id": "b", "tool": "build" },
             { "id": "i", "tool": "integration_tests" },
@@ -543,7 +576,7 @@ mod tests {
         ]}));
         let plan = compile(&ctx(&policy, &[]), Some(&wide), "m");
         assert_eq!(ids(&plan), vec!["build", "dependency_scan"]);
-        assert!(plan.within_limits && plan.estimated_minutes <= 10);
+        assert!(plan.within_limits && plan.estimated_minutes <= 9);
         policy.release.required_checks = vec![
             "build".into(),
             "integration_tests".into(),

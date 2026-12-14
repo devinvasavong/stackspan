@@ -110,12 +110,39 @@ export type LiveRun = {
   head_ref: string;
   sender: string;
   trigger: string;
-  status: "queued" | "analyzed" | "analysis_failed" | "planned" | "superseded";
+  status: RunStatus;
   created_at: number;
   superseded_by: string | null;
   analysis: ChangeAnalysis | null;
   analysis_error: string | null;
   plan: CompiledPlan | null;
+  /** The default branch the workflows were dispatched on. */
+  base_ref: string;
+  jobs: Job[];
+  dispatch_error: string | null;
+};
+
+export type RunStatus =
+  | "queued"
+  | "analyzed"
+  | "analysis_failed"
+  | "planned"
+  | "dispatching"
+  | "executing"
+  | "dispatch_failed"
+  | "superseded";
+
+/** `intent_core::dispatch::Job`: one dispatch of a plan node's workflow. */
+export type Job = {
+  node_id: string;
+  attempt: number;
+  workflow: string;
+  status: "dispatched" | "dispatch_failed" | "succeeded" | "failed";
+  workflow_run_id: number | null;
+  html_url: string | null;
+  /** Seconds since 1970. */
+  dispatched_at: number;
+  error: string | null;
 };
 
 /** `intent_core::plan::CompiledPlan`: what may run, after the compiler. */
@@ -197,6 +224,8 @@ export const api = {
   runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
   planRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/plan`, { method: "POST", body: {} }),
+  dispatchRun: (repositoryId: number, runId: string) =>
+    call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/dispatch`, { method: "POST", body: {} }),
   analyzeRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/analyze`, { method: "POST", body: {} }),
   run: (repositoryId: number, runId: string) =>

@@ -75,3 +75,49 @@ async fn reads_pages_up_to_the_limit_and_the_head_commit() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn dispatches_on_the_given_ref_and_reads_the_run() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/42/access_tokens"))
+        .and(body_partial_json(
+            json!({ "repository_ids": [7], "permissions": { "actions": "write" } }),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/octo/app/actions/workflows/intent-ci.yml/dispatches"))
+        .and(body_partial_json(json!({ "ref": "main", "inputs": { "tool": "build" }, "return_run_details": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "workflow_run_id": 99, "run_url": "u", "html_url": "https://github.com/octo/app/actions/runs/99"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let github = client(&server);
+    let token = github.actions_token(&config(), 42, 7).await.unwrap();
+    let inputs = std::collections::BTreeMap::from([("tool", "build".to_string())]);
+    let run = github
+        .dispatch_workflow(&token, "octo/app", "intent-ci.yml", "main", &inputs)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.workflow_run_id, 99);
+    for (file, git_ref) in [
+        ("../x.yml", "main"),
+        ("intent-ci.yml", "../../etc"),
+        ("ci.sh", "main"),
+        ("intent-ci.yml", "a b"),
+    ] {
+        assert!(
+            github
+                .dispatch_workflow(&token, "octo/app", file, git_ref, &inputs)
+                .await
+                .is_err(),
+            "{file} {git_ref}"
+        );
+    }
+}

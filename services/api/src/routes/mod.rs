@@ -44,6 +44,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/repositories/{id}/runs/{run_id}/plan", post(runs::plan))
         .route(
+            "/repositories/{id}/runs/{run_id}/dispatch",
+            post(runs::dispatch),
+        )
+        .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),
         )
@@ -409,6 +413,18 @@ mod tests {
         use wiremock::{Mock, ResponseTemplate};
 
         let (github, app) = mock_github().await;
+        Mock::given(method("POST"))
+            .and(path("/repos/octo/app/actions/workflows/intent-ci.yml/dispatches"))
+            .and(wiremock::matchers::body_partial_json(json!({
+                "ref": "main",
+                "inputs": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "attempt": "1" }
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "workflow_run_id": 501, "run_url": "u", "html_url": "https://github.com/octo/app/actions/runs/501"
+            })))
+            .expect(2)
+            .mount(&github)
+            .await;
         // GitHub already shows the second commit, so the first run's files
         // can't be evidence for it; the second run's can.
         Mock::given(method("GET"))
@@ -567,6 +583,42 @@ mod tests {
         )
         .await;
         assert_eq!(json_body(again).await["run"]["plan"], *plan);
+
+        // The plan's first stage is dispatched in the background, on the
+        // default branch, each job tied to its workflow run.
+        let run_id = runs[0]["id"].as_str().unwrap().to_string();
+        let uri = format!("/repositories/7/runs/{run_id}");
+        let mut dispatched = serde_json::Value::Null;
+        for _ in 0..100 {
+            dispatched =
+                json_body(get(app.clone(), &uri, Some(&session)).await).await["run"].clone();
+            if dispatched["status"] == "executing" || dispatched["status"] == "dispatch_failed" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(dispatched["status"], "executing", "{dispatched}");
+        let jobs: Vec<(&str, u64)> = dispatched["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| {
+                (
+                    j["node_id"].as_str().unwrap(),
+                    j["workflow_run_id"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(jobs, vec![("build", 501), ("dependency_scan", 501)]);
+        // Asking again starts nothing new: those nodes are already running.
+        let again = post(&app, &format!("{uri}/dispatch"), &session, json!({})).await;
+        assert_eq!(
+            json_body(again).await["run"]["jobs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         let id = runs[0]["id"].as_str().unwrap();
         let one = json_body(
             get(

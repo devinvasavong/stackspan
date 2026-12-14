@@ -5,6 +5,7 @@
 //! Policy versions go to DynamoDB when `APP_STATE_TABLE` is set (see store.rs).
 
 mod analysis;
+mod dispatcher;
 mod onboarding;
 mod planner;
 mod routes;

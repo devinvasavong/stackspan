@@ -40,17 +40,6 @@ export type ToolId =
 /** Why a node is in the plan. */
 export type NodeOrigin = "policy" | "condition" | "agent";
 
-export type Repository = {
-  id: string;
-  fullName: string;
-  defaultBranch: string;
-  installation: "installed" | "missing";
-  trustedWorkflowRef: string;
-  previewTarget: string;
-  templates: { name: string; present: boolean }[];
-  policyVersion: number;
-};
-
 export type PlanNode = {
   id: string;
   tool: ToolId;
