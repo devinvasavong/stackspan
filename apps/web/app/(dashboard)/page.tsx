@@ -1,13 +1,13 @@
 import Link from "next/link";
 import { IconPlay } from "@/components/icons";
-import { RunTable } from "@/components/run/run-table";
+import { RecentRuns } from "@/components/run/live-runs";
 import { Card } from "@/components/ui/card";
 import { UsageList } from "@/components/ui/meter";
 import { PageHeader } from "@/components/ui/page-header";
 import { Sparkline } from "@/components/ui/sparkline";
 import { Badge, Status } from "@/components/ui/status";
 import { routes } from "@/lib/routes";
-import { kpis, policyVersions, previews, runs, usage } from "@/lib/sample-data";
+import { kpis, policyVersions, previews, usage } from "@/lib/sample-data";
 import { previewHealth } from "@/lib/status";
 
 export default function OverviewPage() {
@@ -36,7 +36,7 @@ export default function OverviewPage() {
       </dl>
 
       <Card title="Recent runs" id="recent-runs" href={routes.runs} hrefLabel="All runs" flush>
-        <RunTable runs={runs} compact label="Recent runs" />
+        <RecentRuns />
       </Card>
 
       <div className="overview-grid">

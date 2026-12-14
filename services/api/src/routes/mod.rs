@@ -2,6 +2,7 @@ mod emulator;
 mod github;
 mod policies;
 mod preview;
+mod runs;
 mod webhooks;
 
 use axum::http::StatusCode;
@@ -35,6 +36,8 @@ pub fn router(state: AppState) -> Router {
         // Also under /api, a common prefix for the URL in the App's settings.
         .route("/api/webhooks/github", post(webhooks::receive))
         .route("/repositories/{id}/events", get(webhooks::last_event))
+        .route("/repositories/{id}/runs", get(runs::list))
+        .route("/repositories/{id}/runs/{run_id}", get(runs::show))
         .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),

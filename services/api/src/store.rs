@@ -19,7 +19,7 @@ use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::types::AttributeValue;
 use intent_core::preview_target::{PreviewTarget, PreviewTargetInput};
 use intent_core::release_policy::{PolicyDocument, ValidatedPolicy};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::webhook::PullRequestEvent;
 
@@ -205,6 +205,70 @@ pub struct ReceivedEvent {
     pub received_at: u64,
     /// The pull request's previous head commit, when this event replaced it.
     pub superseded: Option<String>,
+    /// The run for `event.head_sha`: new, or the existing one for that commit.
+    pub run_id: String,
+}
+
+/// Most runs one list returns.
+pub const RUN_PAGE: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// Waiting for change analysis (FR-03), which comes next.
+    Queued,
+    /// A newer commit on the same pull request replaced this one.
+    Superseded,
+}
+
+/// A run: one pull request head commit to analyze, plan and check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredRun {
+    /// `<milliseconds since 1970, 13 digits>-<first 7 of the commit>`, so ids
+    /// sort by arrival even within one second.
+    pub id: String,
+    pub repository_id: u64,
+    pub repository: String,
+    pub number: u64,
+    pub title: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub sender: String,
+    /// The pull request action that started it, such as `opened`.
+    pub trigger: String,
+    pub status: RunState,
+    /// Seconds since 1970.
+    pub created_at: u64,
+    pub superseded_by: Option<String>,
+}
+
+impl StoredRun {
+    fn start(event: &PullRequestEvent, created_at: u64) -> Self {
+        Self {
+            id: format!("{:013}-{}", now_millis(), &event.head_sha[..7]),
+            repository_id: event.repository_id,
+            repository: event.repository.clone(),
+            number: event.number,
+            title: event.title.clone(),
+            head_sha: event.head_sha.clone(),
+            head_ref: event.head_ref.clone(),
+            sender: event.sender.clone(),
+            trigger: event.action.clone(),
+            status: RunState::Queued,
+            created_at,
+            superseded_by: None,
+        }
+    }
+}
+
+/// Run ids as `StoredRun::start` makes them; anything else is never looked up.
+pub fn is_run_id(id: &str) -> bool {
+    id.len() == 21
+        && id.as_bytes()[13] == b'-'
+        && id[..13].bytes().all(|b| b.is_ascii_digit())
+        && id[14..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// How long a delivery id is remembered. GitHub redelivers within hours.
@@ -224,32 +288,47 @@ impl Store {
         }
     }
 
-    /// Makes `event.head_sha` the pull request's current commit and the
-    /// repository's newest event. Returns what was stored.
+    /// Makes `event.head_sha` the pull request's current commit. A new head
+    /// commit creates a queued run and supersedes the run of the commit it
+    /// replaced; the same commit again (reopened, ready for review) keeps its
+    /// run. Also becomes the repository's newest event.
     pub async fn record_pull_request(
         &self,
         event: PullRequestEvent,
     ) -> Result<ReceivedEvent, StoreError> {
         match self {
-            Self::Memory(store) => {
-                let previous = store
-                    .heads
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert((event.repository_id, event.number), event.head_sha.clone());
-                let received = ReceivedEvent {
-                    superseded: previous.filter(|sha| *sha != event.head_sha),
-                    received_at: now(),
-                    event,
-                };
-                store
-                    .events
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(received.event.repository_id, received.clone());
-                Ok(received)
-            }
+            Self::Memory(store) => Ok(store.record_pull_request(event)),
             Self::DynamoDb(store) => store.record_pull_request(event).await,
+        }
+    }
+
+    /// The repository's runs, newest first (at most `RUN_PAGE`).
+    pub async fn runs(&self, repository_id: u64) -> Result<Vec<StoredRun>, StoreError> {
+        match self {
+            Self::Memory(store) => {
+                let runs = store.runs.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut list = runs.get(&repository_id).cloned().unwrap_or_default();
+                list.reverse();
+                list.truncate(RUN_PAGE);
+                Ok(list)
+            }
+            Self::DynamoDb(store) => store.runs(repository_id).await,
+        }
+    }
+
+    pub async fn run(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+    ) -> Result<Option<StoredRun>, StoreError> {
+        match self {
+            Self::Memory(store) => Ok(store
+                .runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&repository_id)
+                .and_then(|runs| runs.iter().find(|run| run.id == run_id).cloned())),
+            Self::DynamoDb(store) => store.run(repository_id, run_id).await,
         }
     }
 
@@ -269,6 +348,13 @@ impl Store {
     }
 }
 
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the system clock is after 1970")
+        .as_millis()
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -283,12 +369,49 @@ pub struct MemoryStore {
     versions: Mutex<HashMap<u64, Vec<StoredPolicy>>>,
     targets: Mutex<HashMap<u64, StoredTarget>>,
     deliveries: Mutex<std::collections::HashSet<String>>,
-    /// (repository, pull request) → current head commit.
-    heads: Mutex<HashMap<(u64, u64), String>>,
+    /// (repository, pull request) → current head commit and its run.
+    heads: Mutex<HashMap<(u64, u64), (String, String)>>,
+    /// Repository id → runs, oldest first.
+    runs: Mutex<HashMap<u64, Vec<StoredRun>>>,
     events: Mutex<HashMap<u64, ReceivedEvent>>,
 }
 
 impl MemoryStore {
+    fn record_pull_request(&self, event: PullRequestEvent) -> ReceivedEvent {
+        let mut heads = self.heads.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (event.repository_id, event.number);
+        let previous = heads.get(&key).cloned();
+        let received_at = now();
+        let (run_id, superseded) = match previous {
+            Some((sha, run_id)) if sha == event.head_sha => (run_id, None),
+            previous => {
+                let run = StoredRun::start(&event, received_at);
+                let list = runs.entry(event.repository_id).or_default();
+                if let Some((_, old_id)) = &previous
+                    && let Some(old) = list.iter_mut().find(|r| r.id == *old_id)
+                {
+                    old.status = RunState::Superseded;
+                    old.superseded_by = Some(run.id.clone());
+                }
+                heads.insert(key, (event.head_sha.clone(), run.id.clone()));
+                list.push(run.clone());
+                (run.id, previous.map(|(sha, _)| sha))
+            }
+        };
+        let received = ReceivedEvent {
+            event,
+            received_at,
+            superseded,
+            run_id,
+        };
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(received.event.repository_id, received.clone());
+        received
+    }
+
     fn targets(&self) -> std::sync::MutexGuard<'_, HashMap<u64, StoredTarget>> {
         self.targets.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -734,28 +857,58 @@ impl DynamoStore {
         &self,
         event: &PullRequestEvent,
     ) -> Result<ReceivedEvent, StoreError> {
-        let old = self
+        let head_key = AttributeValue::S(format!("PR#{:010}", event.number));
+        let head = self
             .client
-            .put_item()
+            .get_item()
             .table_name(&self.table)
-            .item("pk", partition_key(event.repository_id))
-            .item("sk", AttributeValue::S(format!("PR#{:010}", event.number)))
-            .item("entity", AttributeValue::S("pull_request_head".into()))
-            .item("head_sha", AttributeValue::S(event.head_sha.clone()))
-            .return_values(aws_sdk_dynamodb::types::ReturnValue::AllOld)
+            .key("pk", partition_key(event.repository_id))
+            .key("sk", head_key.clone())
+            .consistent_read(true)
             .send()
             .await
-            .map_err(|err| unavailable("record a pull request head", &err))?;
-        let previous = old
-            .attributes()
-            .and_then(|item| item.get("head_sha"))
-            .and_then(|value| value.as_s().ok())
-            .filter(|sha| **sha != event.head_sha)
-            .cloned();
+            .map_err(|err| unavailable("read a pull request head", &err))?;
+        let text = |name: &str| {
+            head.item()
+                .and_then(|item| item.get(name))
+                .and_then(|value| value.as_s().ok())
+                .cloned()
+        };
+        let (previous_sha, previous_run) = (text("head_sha"), text("run_id"));
+        let received_at = now();
+
+        let (run_id, superseded) = match (&previous_sha, &previous_run) {
+            (Some(sha), Some(run_id)) if *sha == event.head_sha => (run_id.clone(), None),
+            _ => {
+                let run = StoredRun::start(event, received_at);
+                self.put_run(&run, true).await?;
+                self.client
+                    .put_item()
+                    .table_name(&self.table)
+                    .item("pk", partition_key(event.repository_id))
+                    .item("sk", head_key)
+                    .item("entity", AttributeValue::S("pull_request_head".into()))
+                    .item("head_sha", AttributeValue::S(event.head_sha.clone()))
+                    .item("run_id", AttributeValue::S(run.id.clone()))
+                    .send()
+                    .await
+                    .map_err(|err| unavailable("record a pull request head", &err))?;
+                if let Some(old_id) = &previous_run
+                    && let Some(mut old) = self.run_once(event.repository_id, old_id).await?
+                {
+                    old.status = RunState::Superseded;
+                    old.superseded_by = Some(run.id.clone());
+                    self.put_run(&old, false).await?;
+                }
+                (run.id, previous_sha)
+            }
+        };
+
         let received = ReceivedEvent {
             event: event.clone(),
-            received_at: now(),
-            superseded: previous,
+            received_at,
+            superseded,
+            run_id,
         };
         let json = serde_json::to_string(&received.event).map_err(|_| StoreError::Unavailable)?;
         let mut put = self
@@ -766,6 +919,7 @@ impl DynamoStore {
             .item("sk", AttributeValue::S(LAST_EVENT_KEY.into()))
             .item("entity", AttributeValue::S("last_event".into()))
             .item("event", AttributeValue::S(json))
+            .item("run_id", AttributeValue::S(received.run_id.clone()))
             .item(
                 "received_at",
                 AttributeValue::N(received.received_at.to_string()),
@@ -777,6 +931,79 @@ impl DynamoStore {
             .await
             .map_err(|err| unavailable("record the last event", &err))?;
         Ok(received)
+    }
+
+    /// Writes a run as JSON under `RUN#<id>`. `new` refuses to overwrite one.
+    async fn put_run(&self, run: &StoredRun, new: bool) -> Result<(), StoreError> {
+        let json = serde_json::to_string(run).map_err(|_| StoreError::Unavailable)?;
+        let mut put = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .item("pk", partition_key(run.repository_id))
+            .item("sk", AttributeValue::S(format!("RUN#{}", run.id)))
+            .item("entity", AttributeValue::S("run".into()))
+            .item("run", AttributeValue::S(json));
+        if new {
+            put = put.condition_expression("attribute_not_exists(pk)");
+        }
+        put.send()
+            .await
+            .map_err(|err| unavailable("save a run", &err))?;
+        Ok(())
+    }
+
+    async fn runs(&self, repository_id: u64) -> Result<Vec<StoredRun>, StoreError> {
+        match self.runs_once(repository_id).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.runs_once(repository_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn runs_once(&self, repository_id: u64) -> Result<Vec<StoredRun>, StoreError> {
+        let output = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .key_condition_expression("pk = :pk AND begins_with(sk, :prefix)")
+            .expression_attribute_values(":pk", partition_key(repository_id))
+            .expression_attribute_values(":prefix", AttributeValue::S("RUN#".into()))
+            .scan_index_forward(false)
+            .limit(RUN_PAGE as i32)
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|err| unavailable("list runs", &err))?;
+        output.items().iter().map(run_from_item).collect()
+    }
+
+    async fn run(&self, repository_id: u64, run_id: &str) -> Result<Option<StoredRun>, StoreError> {
+        match self.run_once(repository_id, run_id).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.run_once(repository_id, run_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn run_once(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+    ) -> Result<Option<StoredRun>, StoreError> {
+        let output = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("pk", partition_key(repository_id))
+            .key("sk", AttributeValue::S(format!("RUN#{run_id}")))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|err| unavailable("read a run", &err))?;
+        output.item().map(run_from_item).transpose()
     }
 
     async fn last_event(&self, repository_id: u64) -> Result<Option<ReceivedEvent>, StoreError> {
@@ -811,6 +1038,7 @@ impl DynamoStore {
                 event: serde_json::from_str(text("event")?).ok()?,
                 received_at: item.get("received_at")?.as_n().ok()?.parse().ok()?,
                 superseded: text("superseded").cloned(),
+                run_id: text("run_id")?.clone(),
             })
         })();
         parsed.map(Some).ok_or_else(|| {
@@ -818,6 +1046,19 @@ impl DynamoStore {
             StoreError::Unavailable
         })
     }
+}
+
+fn run_from_item(item: &HashMap<String, AttributeValue>) -> Result<StoredRun, StoreError> {
+    item.get("run")
+        .and_then(|value| value.as_s().ok())
+        .and_then(|json| serde_json::from_str(json).ok())
+        .ok_or_else(|| {
+            eprintln!(
+                "DynamoDB: unreadable run item {:?}",
+                item.get("sk").and_then(|v| v.as_s().ok())
+            );
+            StoreError::Unavailable
+        })
 }
 
 fn unavailable(action: &str, err: &dyn std::error::Error) -> StoreError {
@@ -884,10 +1125,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second_head.superseded, Some("a".repeat(40)));
+        // Same commit again keeps its run; the new commit's run superseded the old.
+        let again = store
+            .record_pull_request(event(&"b".repeat(40)))
+            .await
+            .unwrap();
+        assert_eq!(
+            (again.run_id.as_str(), again.superseded),
+            (second_head.run_id.as_str(), None)
+        );
+        let runs = store.runs(repo).await.unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            (runs[0].id.as_str(), runs[0].status),
+            (second_head.run_id.as_str(), RunState::Queued)
+        );
+        assert_eq!(runs[1].status, RunState::Superseded);
+        assert_eq!(
+            runs[1].superseded_by.as_deref(),
+            Some(second_head.run_id.as_str())
+        );
+        assert_eq!(
+            store
+                .run(repo, &first_head.run_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            RunState::Superseded
+        );
+        assert!(is_run_id(&first_head.run_id));
+        assert!(!is_run_id("../RUN#x") && !is_run_id("0000000000000-ABCDEF0"));
         let last = store.last_event(repo).await.unwrap().unwrap();
         assert_eq!(
-            (last.event.head_sha, last.superseded),
-            ("b".repeat(40), Some("a".repeat(40)))
+            (last.event.head_sha, last.superseded, last.run_id),
+            ("b".repeat(40), None, second_head.run_id)
         );
 
         let first = store

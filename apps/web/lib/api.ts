@@ -99,6 +99,22 @@ export type ReceivedEvent = {
   superseded: string | null;
 };
 
+/** `store::StoredRun`: one pull request head commit to analyze and check. */
+export type LiveRun = {
+  id: string;
+  repository_id: number;
+  repository: string;
+  number: number;
+  title: string;
+  head_sha: string;
+  head_ref: string;
+  sender: string;
+  trigger: string;
+  status: "queued" | "superseded";
+  created_at: number;
+  superseded_by: string | null;
+};
+
 /** A response the caller has to handle: the status and the parsed JSON body. */
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; status: number; data: ApiError };
 
@@ -140,6 +156,9 @@ export const api = {
     }),
   previewVariables: (repositoryId: number) => call<{ variables: VariablesCheck | null }>(`repositories/${repositoryId}/preview-target/variables`),
   session: () => call<Session>("session"),
+  runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
+  run: (repositoryId: number, runId: string) =>
+    call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}`),
   events: (repositoryId: number) =>
     call<{ webhooks_configured: boolean; last_event: ReceivedEvent | null }>(`repositories/${repositoryId}/events`),
   templates: () => call<{ repository: string; templates: TemplateCheck }>("github/templates"),

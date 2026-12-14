@@ -79,6 +79,7 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
             "status": "recorded",
             "head_sha": received.event.head_sha,
             "superseded": received.superseded,
+            "run_id": received.run_id,
         })),
         Err(_) => storage_unavailable(),
     }

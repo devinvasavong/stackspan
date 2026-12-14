@@ -256,3 +256,9 @@
 .button-small { block-size: 28px; padding-inline: var(--space-3); font-size: var(--text-sm); }
 .target-layout { display: grid; gap: var(--space-6); max-inline-size: 960px; }
 .target-layout .table td.mono, .target-layout .table th.mono { font-size: 0.9em; }
+
+/* Run detail */
+.detail-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-6); margin: 0; }
+.detail-list dt { color: var(--color-text-secondary); }
+.detail-list dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 520px) { .detail-list { grid-template-columns: minmax(0, 1fr); } .detail-list dd { margin-block-end: var(--space-2); } }

@@ -7,6 +7,7 @@ import { routes } from "@/lib/routes";
 import { Card } from "../ui/card";
 import { PageHeader } from "../ui/page-header";
 import { FieldIssues } from "../ui/field-issues";
+import { ConnectFirst } from "../ui/live-states";
 import { Notice } from "../ui/notice";
 import { Badge } from "../ui/status";
 import { toast } from "../ui/toast";
@@ -33,10 +34,10 @@ const limitLabels: Record<LimitName, string> = {
 };
 
 /**
- * Release policy editor (PRD §6.1 step 3, FR-04). With a connected repository
- * it edits real versions through the API; without one it shows `sample`.
+ * Release policy editor (PRD §6.1 step 3, FR-04): edits the connected
+ * repository's versions through the API.
  */
-export function PolicyEditor({ sample }: { sample: ReactNode }) {
+export function PolicyEditor() {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const run = useRef(0);
 
@@ -69,18 +70,8 @@ export function PolicyEditor({ sample }: { sample: ReactNode }) {
   if (load.kind === "disconnected") {
     return (
       <>
-        <Notice
-          tone="info"
-          title="You're looking at sample data"
-          actions={
-            <Link className="button button-secondary" href={routes.connectRepository}>
-              Connect a repository
-            </Link>
-          }
-        >
-          Connect a repository to edit its live policy and save versions.
-        </Notice>
-        {sample}
+        <PageHeader title="Release policy" />
+        <ConnectFirst>Connect a repository to edit its release policy and save versions.</ConnectFirst>
       </>
     );
   }
