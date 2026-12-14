@@ -2,9 +2,10 @@
 //!
 //! GET /github/install    sets a state cookie and redirects to GitHub.
 //! GET /github/setup      is where GitHub sends the user back. It checks the state,
-//!                        verifies the installation and reports its repository
-//!                        scope. With exactly one repository it also starts an
-//!                        onboarding session and checks the workflow templates.
+//!                        verifies the installation and its repository scope,
+//!                        starts an onboarding session when there is exactly one
+//!                        repository, and redirects to the dashboard's connect
+//!                        page with `?result=` saying what happened.
 //! GET /github/templates  checks the templates again for the session's repository.
 
 use axum::Json;
@@ -12,16 +13,15 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use intent_github::{
-    GitHubError, InstallState, RepositoryScope, SetupAction, SetupCallback, VerifiedInstallation,
-    install_url, verify_installation,
+    GitHubError, InstallState, RepositoryScope, SetupAction, SetupCallback, install_url,
+    verify_installation,
 };
-use serde::Serialize;
 use serde_json::json;
 
 use super::error;
-use crate::AppState;
-use crate::onboarding::{TemplateCheck, check_templates};
+use crate::onboarding::check_templates;
 use crate::session::{OnboardingSession, SESSION_COOKIE, SESSION_LIFETIME_SECONDS, session_cookie};
+use crate::{AppState, GitHub};
 
 const STATE_COOKIE: &str = "intent_gh_state";
 /// Ten minutes to finish the install on GitHub.
@@ -50,131 +50,117 @@ pub async fn setup_callback(
     headers: HeaderMap,
     Query(callback): Query<SetupCallback>,
 ) -> Response {
-    let Some(github) = &state.github else {
-        return not_configured();
+    // The state is single use: clear it whatever happens next.
+    let clear_state = state_cookie("", 0, state.secure_cookies);
+    let (outcome, session) = match &state.github {
+        Some(github) => verify(github, &headers, callback).await,
+        None => (Outcome::NotConfigured, None),
     };
 
+    // Two cookies in one response need AppendHeaders; a plain header list would
+    // keep only the last Set-Cookie.
+    let mut cookies = vec![(header::SET_COOKIE, clear_state)];
+    if let Some(session) = session {
+        let value = state.session_key.encode(&session);
+        cookies.push((
+            header::SET_COOKIE,
+            session_cookie(&value, SESSION_LIFETIME_SECONDS, state.secure_cookies),
+        ));
+    }
+    // The browser arrived here from github.com. Send it back to the dashboard,
+    // which reads `result` and shows the next step.
+    let back = format!(
+        "{}/repositories/connect?result={}",
+        state.web_origin.to_str().unwrap_or_default(),
+        outcome.code()
+    );
+    (AppendHeaders(cookies), Redirect::to(&back)).into_response()
+}
+
+/// What the install callback found. The dashboard explains each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Exactly one repository: the session is set and step 2 is next.
+    Connected,
+    NotConfigured,
+    InvalidState,
+    PendingApproval,
+    MissingCode,
+    NotAccessible,
+    AuthorizationFailed,
+    GitHubUnavailable,
+    /// The scope is wrong: FR-01 needs exactly one selected repository.
+    AllRepositories,
+    Multiple,
+    Empty,
+}
+
+impl Outcome {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::NotConfigured => "github_not_configured",
+            Self::InvalidState => "invalid_state",
+            Self::PendingApproval => "pending_approval",
+            Self::MissingCode => "missing_code",
+            Self::NotAccessible => "installation_not_accessible",
+            Self::AuthorizationFailed => "authorization_failed",
+            Self::GitHubUnavailable => "github_unavailable",
+            Self::AllRepositories => "all_repositories",
+            Self::Multiple => "multiple_repositories",
+            Self::Empty => "no_repository",
+        }
+    }
+}
+
+/// Steps of the callback, in order. Returns a session only for `Connected`.
+async fn verify(
+    github: &GitHub,
+    headers: &HeaderMap,
+    callback: SetupCallback,
+) -> (Outcome, Option<OnboardingSession>) {
     // 1. The state must match the cookie set by /github/install in this browser.
-    let expected = read_cookie(&headers, STATE_COOKIE).unwrap_or_default();
+    let expected = read_cookie(headers, STATE_COOKIE).unwrap_or_default();
     let received = callback.state.as_deref().unwrap_or_default();
     if !InstallState::matches(expected, received) {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "invalid_state",
-            "This install link expired or was not started here. Start again from Connect repository.",
-        );
+        return (Outcome::InvalidState, None);
     }
-    // The state is single use: clear it whatever happens next.
-    let clear = [(
-        header::SET_COOKIE,
-        state_cookie("", 0, state.secure_cookies),
-    )];
-
     // 2. An organization owner still has to approve the install.
     if callback.setup_action == Some(SetupAction::Request) {
-        let body = json!({
-            "status": "pending_approval",
-            "message": "An organization owner must approve the install. Try again once it is approved."
-        });
-        return (StatusCode::ACCEPTED, clear, Json(body)).into_response();
+        return (Outcome::PendingApproval, None);
     }
-
     // 3. A real install carries both a code and an installation id.
     let (Some(code), Some(installation_id)) = (callback.code.as_deref(), callback.installation_id)
     else {
-        let response = error(
-            StatusCode::BAD_REQUEST,
-            "missing_parameters",
-            "GitHub did not send an authorization code. Turn on \"Request user authorization (OAuth) during installation\" in the app settings.",
-        );
-        return (clear, response).into_response();
+        return (Outcome::MissingCode, None);
     };
-
-    // 4. Verify with GitHub and report what the installation can see.
-    let response =
-        match verify_installation(&github.client, &github.config, code, installation_id).await {
-            Ok(verified) => {
-                let clear_state = state_cookie("", 0, state.secure_cookies);
-                return installed(&state, verified, clear_state).await;
-            }
-            Err(GitHubError::InstallationNotAccessible(_)) => error(
-                StatusCode::FORBIDDEN,
-                "installation_not_accessible",
-                "Your GitHub account can't access this installation.",
-            ),
-            Err(GitHubError::OAuth(_)) => error(
-                StatusCode::BAD_REQUEST,
-                "authorization_failed",
-                "GitHub rejected the authorization. It may have expired; start again.",
-            ),
-            Err(err) => {
-                eprintln!("GitHub verification failed: {err}");
-                error(
-                    StatusCode::BAD_GATEWAY,
-                    "github_unavailable",
-                    "GitHub could not be reached. Try again.",
-                )
-            }
-        };
-    (clear, response).into_response()
-}
-
-/// The callback body: the verified installation plus, for a single
-/// repository, the template check. `flatten` merges the installation's fields
-/// into this object instead of nesting them.
-#[derive(Serialize)]
-struct InstallResponse {
-    #[serde(flatten)]
-    verified: VerifiedInstallation,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    templates: Option<TemplateCheck>,
-}
-
-/// Step 2 runs only once step 1 produced exactly one repository.
-async fn installed(
-    state: &AppState,
-    verified: VerifiedInstallation,
-    clear_state: String,
-) -> Response {
-    let RepositoryScope::Single { repository } = &verified.scope else {
-        let body = InstallResponse {
-            verified,
-            templates: None,
-        };
-        return (
-            AppendHeaders([(header::SET_COOKIE, clear_state)]),
-            Json(body),
-        )
-            .into_response();
+    // 4. Verify with GitHub, then check the repository scope.
+    let verified = match verify_installation(&github.client, &github.config, code, installation_id)
+        .await
+    {
+        Ok(verified) => verified,
+        Err(GitHubError::InstallationNotAccessible(_)) => return (Outcome::NotAccessible, None),
+        Err(GitHubError::OAuth(_)) => return (Outcome::AuthorizationFailed, None),
+        Err(err) => {
+            eprintln!("GitHub verification failed: {err}");
+            return (Outcome::GitHubUnavailable, None);
+        }
     };
-
-    let session = OnboardingSession::new(
-        verified.installation.id,
-        repository.id,
-        repository.full_name.clone(),
-        repository.default_branch.clone(),
-    );
-    let github = state.github.as_ref().expect("checked by the caller");
-    let templates = check_templates(github, &session).await;
-    let cookie = session_cookie(
-        &state.session_key.encode(&session),
-        SESSION_LIFETIME_SECONDS,
-        state.secure_cookies,
-    );
-    let body = InstallResponse {
-        verified,
-        templates: Some(templates),
-    };
-    // Two cookies in one response need AppendHeaders; a plain header list would
-    // keep only the last Set-Cookie.
-    (
-        AppendHeaders([
-            (header::SET_COOKIE, clear_state),
-            (header::SET_COOKIE, cookie),
-        ]),
-        Json(body),
-    )
-        .into_response()
+    match verified.scope {
+        RepositoryScope::Single { repository } => {
+            let session = OnboardingSession::new(
+                verified.installation.id,
+                repository.id,
+                repository.full_name,
+                repository.default_branch,
+                verified.user,
+            );
+            (Outcome::Connected, Some(session))
+        }
+        RepositoryScope::AllRepositories { .. } => (Outcome::AllRepositories, None),
+        RepositoryScope::Multiple { .. } => (Outcome::Multiple, None),
+        RepositoryScope::Empty { .. } => (Outcome::Empty, None),
+    }
 }
 
 /// Re-runs step 2, for example after adding the missing files.
@@ -205,7 +191,7 @@ fn state_cookie(value: &str, max_age: u32, secure: bool) -> String {
 }
 
 /// Finds one cookie in the `Cookie` request header(s).
-fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(super) fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()

@@ -46,6 +46,9 @@ export const IconPlug = (p: IconProps) => (
 export const IconFlask = (p: IconProps) => (
   <svg {...svg(p)}><path d="M9.5 3.5h5M10.5 3.5v5.5L5 18.5a1.5 1.5 0 0 0 1.3 2h11.4a1.5 1.5 0 0 0 1.3-2L13.5 9V3.5M7.5 14.5h9" /></svg>
 );
+export const IconDatabase = (p: IconProps) => (
+  <svg {...svg(p)}><ellipse cx="12" cy="5.5" rx="8" ry="3" /><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></svg>
+);
 export const IconGauge = (p: IconProps) => (
   <svg {...svg(p)}><path d="M4 17a8.5 8.5 0 1 1 16 0" /><path d="m12 13 4-4" /></svg>
 );
@@ -54,6 +57,9 @@ export const IconSettings = (p: IconProps) => (
 );
 export const IconSearch = (p: IconProps) => (
   <svg {...svg(p)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+);
+export const IconRefresh = (p: IconProps) => (
+  <svg {...svg(p)}><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.6 9a7 7 0 0 1 11.6-2L20 12M4 12l2.8 5a7 7 0 0 0 11.6-2" /></svg>
 );
 export const IconChevronRight = (p: IconProps) => (
   <svg {...svg(p)}><path d="m9 6 6 6-6 6" /></svg>
@@ -121,6 +127,7 @@ const navIcons: Record<NavIcon, (p: IconProps) => React.JSX.Element> = {
   repositories: IconRepo,
   integrations: IconPlug,
   demo: IconFlask,
+  emulator: IconDatabase,
   usage: IconGauge,
   settings: IconSettings,
 };
@@ -129,3 +136,9 @@ export function NavIconFor({ name, ...props }: IconProps & { name: NavIcon }) {
   const Icon = navIcons[name];
   return <Icon {...props} />;
 }
+export const IconInfo = (p: IconProps) => (
+  <svg {...svg(p)}><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>
+);
+export const IconAlert = (p: IconProps) => (
+  <svg {...svg(p)}><path d="M10.3 4.2 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z" /><path d="M12 10v4M12 17h.01" /></svg>
+);

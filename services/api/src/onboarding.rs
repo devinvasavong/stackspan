@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use intent_core::onboarding::{REQUIRED_TEMPLATES, TemplateReport};
+use intent_core::release_policy::{PolicyDocument, PolicyIssue};
 use intent_github::GitHubError;
 use serde::Serialize;
 
@@ -78,9 +79,85 @@ fn explain(error: &GitHubError) -> &'static str {
         } if endpoint.starts_with("app/installations") => {
             "The GitHub App can't read repository contents. In the app's settings, set Contents to Read-only, then accept the new permission on the installation."
         }
+        // The installation in the session no longer exists: the app was
+        // uninstalled or reinstalled since the session started.
+        GitHubError::Api {
+            status: 404,
+            endpoint,
+        } if endpoint.starts_with("app/installations") => {
+            "The GitHub App is no longer installed on this repository. Connect the repository again."
+        }
         GitHubError::Api { status: 401, .. } => {
             "GitHub rejected the app's credentials. Check GITHUB_CLIENT_ID and the private key."
         }
         _ => "GitHub could not be reached. Try again.",
+    }
+}
+
+/// What the repository's own `intent.policy.yml` says, offered as the starting
+/// point when Intent has no saved policy for it yet.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RepositoryPolicyFile {
+    /// Parsed. `issues` lists what must change before it can be saved.
+    Found {
+        policy: PolicyDocument,
+        issues: Vec<PolicyIssue>,
+    },
+    Missing,
+    /// The file exists but isn't a policy document.
+    Invalid {
+        message: String,
+    },
+    Unavailable {
+        message: &'static str,
+    },
+}
+
+pub const POLICY_FILE: &str = "intent.policy.yml";
+
+pub async fn read_repository_policy(
+    github: &GitHub,
+    session: &OnboardingSession,
+) -> RepositoryPolicyFile {
+    let text = async {
+        let token = github
+            .client
+            .repository_read_token(
+                &github.config,
+                session.installation_id,
+                session.repository_id,
+            )
+            .await?;
+        github
+            .client
+            .read_text_file(
+                &token,
+                &session.repository,
+                POLICY_FILE,
+                &session.default_branch,
+            )
+            .await
+    }
+    .await;
+
+    match text {
+        Ok(None) => RepositoryPolicyFile::Missing,
+        Ok(Some(text)) => match PolicyDocument::from_yaml(&text) {
+            Ok(policy) => {
+                let issues = policy.clone().validate().issues;
+                RepositoryPolicyFile::Found { policy, issues }
+            }
+            Err(message) => RepositoryPolicyFile::Invalid { message },
+        },
+        Err(error) => {
+            eprintln!(
+                "reading {POLICY_FILE} failed for {}: {error}",
+                session.repository
+            );
+            RepositoryPolicyFile::Unavailable {
+                message: explain(&error),
+            }
+        }
     }
 }

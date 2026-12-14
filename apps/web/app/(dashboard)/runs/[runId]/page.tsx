@@ -6,6 +6,7 @@ import { ExecutionGraph } from "@/components/run/execution-graph";
 import { LogView } from "@/components/run/log-view";
 import { Disclosure } from "@/components/ui/disclosure";
 import { UsageList } from "@/components/ui/meter";
+import { Notice } from "@/components/ui/notice";
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge, Status, StatusIcon } from "@/components/ui/status";
 import { routes } from "@/lib/routes";
@@ -69,20 +70,14 @@ export default async function RunPage({ params }: Props) {
       />
 
       {run.blockedReason && (
-        <div className="callout callout-danger" role="note">
-          <StatusIcon tone="danger" />
-          <p>
-            <strong>Blocked.</strong> {run.blockedReason}.
-          </p>
-        </div>
+        <Notice tone="danger" title="Release blocked">
+          {run.blockedReason}.
+        </Notice>
       )}
       {run.supersededBy && (
-        <div className="callout" role="note">
-          <StatusIcon tone="neutral" />
-          <p>
-            Superseded by commit <span className="mono">{run.supersededBy}</span>.
-          </p>
-        </div>
+        <Notice tone="info" title="A newer commit replaced this run">
+          Intent stopped it and started a run for <span className="mono">{run.supersededBy}</span>.
+        </Notice>
       )}
 
       <section className="card" aria-labelledby="run-details-title">

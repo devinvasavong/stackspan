@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PolicyEditor } from "@/components/policy/policy-editor";
 import { PolicyForm } from "@/components/policy/policy-form";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
@@ -7,8 +8,13 @@ import { conditionCatalog, policyVersions, repositories } from "@/lib/sample-dat
 
 export const metadata: Metadata = { title: "Policy" };
 
-// Data sources: GET and POST /repositories/:id/policies (PRD §11).
+// Live data: GET and POST /repositories/:id/policies (PRD §11) for the
+// connected repository. Without a connection, the sample below is shown.
 export default function PolicyPage() {
+  return <PolicyEditor sample={<SamplePolicy />} />;
+}
+
+function SamplePolicy() {
   const active = policyVersions.find((p) => p.active)!;
   const repo = repositories[0];
 

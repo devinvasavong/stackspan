@@ -34,6 +34,14 @@ async fn mock_token(server: &MockServer) {
         )
         .mount(server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .and(header("authorization", "Bearer user-token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "login": "octo-maintainer" })),
+        )
+        .mount(server)
+        .await;
 }
 
 async fn mock_installations(server: &MockServer, id: u64, selection: &str) {
@@ -89,6 +97,7 @@ async fn verifies_a_single_repository_install() {
         .unwrap();
 
     assert_eq!(verified.installation.account.login, "octo");
+    assert_eq!(verified.user, "octo-maintainer");
     match verified.scope {
         RepositoryScope::Single { repository } => {
             assert_eq!(repository.full_name, "octo/storefront")

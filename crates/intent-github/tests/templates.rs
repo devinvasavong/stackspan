@@ -116,3 +116,45 @@ async fn rejects_a_malformed_repository_name() {
         .await;
     assert!(result.is_err());
 }
+
+#[tokio::test]
+async fn reads_a_text_file_or_reports_it_missing() {
+    let server = MockServer::start().await;
+    mock_installation_token(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/storefront/contents/intent.policy.yml"))
+        .and(query_param("ref", "main"))
+        .and(header("accept", "application/vnd.github.raw+json"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("version: 1\n"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/storefront/contents/huge.yml"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(70 * 1024)))
+        .mount(&server)
+        .await;
+
+    let client = client(&server);
+    let token = client
+        .repository_read_token(&config(), 42, 7)
+        .await
+        .unwrap();
+    let read = |path: &'static str| {
+        let (client, token) = (&client, &token);
+        async move {
+            client
+                .read_text_file(token, "octo/storefront", path, "main")
+                .await
+        }
+    };
+
+    assert_eq!(
+        read("intent.policy.yml").await.unwrap().as_deref(),
+        Some("version: 1\n")
+    );
+    assert_eq!(read("missing.yml").await.unwrap(), None);
+    assert!(
+        read("huge.yml").await.is_err(),
+        "oversized files are refused"
+    );
+}

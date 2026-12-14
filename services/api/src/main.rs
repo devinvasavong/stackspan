@@ -1,15 +1,20 @@
 //! Intent HTTP API. One axum router, two ways to run it:
 //! - On AWS Lambda (behind API Gateway) when `AWS_LAMBDA_RUNTIME_API` is set.
-//! - As a plain local server on http://localhost:8787 otherwise.
+//! - As a plain local server on http://localhost:8787 otherwise (`PORT` to change).
+//!
+//! Policy versions go to DynamoDB when `APP_STATE_TABLE` is set (see store.rs).
 
 mod onboarding;
 mod routes;
 mod session;
+mod store;
 
 use std::sync::Arc;
 
+use axum::http::HeaderValue;
 use intent_github::{GitHubAppConfig, GitHubClient};
 use session::SessionKey;
+use store::PolicyStore;
 
 /// Shared by every request. Cloning an `AppState` only bumps a reference count.
 #[derive(Clone)]
@@ -23,6 +28,10 @@ pub struct Inner {
     pub secure_cookies: bool,
     /// Signs the onboarding session cookie.
     pub session_key: SessionKey,
+    /// Saved release policy versions.
+    pub policies: PolicyStore,
+    /// The dashboard's origin, the only one allowed to call the API from a browser.
+    pub web_origin: HeaderValue,
 }
 
 pub struct GitHub {
@@ -41,8 +50,13 @@ impl std::ops::Deref for AppState {
 async fn main() -> Result<(), lambda_http::Error> {
     let on_lambda = std::env::var_os("AWS_LAMBDA_RUNTIME_API").is_some();
     if !on_lambda {
-        // Local only: read services/api/.env if it exists. It is gitignored.
-        dotenvy::dotenv().ok();
+        // Local only: read services/api/.env (gitignored) wherever the API is
+        // started from, e.g. the repository root through scripts/with-local-aws.sh.
+        // Variables already set, such as the wrapper's AWS settings, win.
+        let env_file = concat!(env!("CARGO_MANIFEST_DIR"), "/.env");
+        if dotenvy::from_path(env_file).is_err() {
+            eprintln!("no {env_file}: copy .env.example to configure GitHub");
+        }
     }
 
     let github = match GitHubAppConfig::from_env() {
@@ -56,18 +70,25 @@ async fn main() -> Result<(), lambda_http::Error> {
         }
     };
     let session_key = SessionKey::from_env(on_lambda)?;
+    let web_origin = std::env::var("WEB_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
+    let web_origin =
+        HeaderValue::from_str(&web_origin).map_err(|_| "WEB_ORIGIN is not a valid origin")?;
+    let policies = PolicyStore::from_env(on_lambda).await?;
     let state = AppState(Arc::new(Inner {
         github,
         secure_cookies: on_lambda,
         session_key,
+        policies,
+        web_origin,
     }));
     let app = routes::router(state);
 
     if on_lambda {
         lambda_http::run(app).await
     } else {
-        let address = "127.0.0.1:8787";
-        let listener = tokio::net::TcpListener::bind(address).await?;
+        let port = std::env::var("PORT").unwrap_or_else(|_| "8787".into());
+        let address = format!("127.0.0.1:{port}");
+        let listener = tokio::net::TcpListener::bind(&address).await?;
         println!("intent-api listening on http://{address}");
         axum::serve(listener, app).await?;
         Ok(())

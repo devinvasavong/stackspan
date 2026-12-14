@@ -32,6 +32,8 @@ pub struct OnboardingSession {
     /// `owner/name`.
     pub repository: String,
     pub default_branch: String,
+    /// GitHub login of the person who connected the repository.
+    pub login: String,
     /// Seconds since 1970.
     pub expires_at: u64,
 }
@@ -42,12 +44,14 @@ impl OnboardingSession {
         repository_id: u64,
         repository: String,
         default_branch: String,
+        login: String,
     ) -> Self {
         Self {
             installation_id,
             repository_id,
             repository,
             default_branch,
+            login,
             expires_at: now() + SESSION_LIFETIME_SECONDS,
         }
     }
@@ -123,12 +127,11 @@ impl SessionKey {
     }
 }
 
-/// The `Set-Cookie` value. `max_age` 0 deletes the cookie.
+/// The `Set-Cookie` value. `max_age` 0 deletes the cookie. `Path=/` because
+/// every onboarding route (`/github/*`, `/session`, `/repositories/*`) reads it.
 pub fn session_cookie(value: &str, max_age: u64, secure: bool) -> String {
     let secure = if secure { "; Secure" } else { "" };
-    format!(
-        "{SESSION_COOKIE}={value}; Max-Age={max_age}; Path=/github; HttpOnly; SameSite=Lax{secure}"
-    )
+    format!("{SESSION_COOKIE}={value}; Max-Age={max_age}; Path=/; HttpOnly; SameSite=Lax{secure}")
 }
 
 fn now() -> u64 {
@@ -147,7 +150,13 @@ mod tests {
     }
 
     fn session() -> OnboardingSession {
-        OnboardingSession::new(42, 7, "octo/storefront".into(), "main".into())
+        OnboardingSession::new(
+            42,
+            7,
+            "octo/storefront".into(),
+            "main".into(),
+            "octo".into(),
+        )
     }
 
     #[test]

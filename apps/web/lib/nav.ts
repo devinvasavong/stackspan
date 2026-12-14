@@ -10,6 +10,7 @@ export type NavIcon =
   | "repositories"
   | "integrations"
   | "demo"
+  | "emulator"
   | "usage"
   | "settings";
 
@@ -38,6 +39,7 @@ export const navigation: NavGroup[] = [
       { label: "Repositories", href: routes.repositories, icon: "repositories" },
       { label: "Integrations", href: routes.integrations, icon: "integrations" },
       { label: "Demo scenarios", href: routes.demo, icon: "demo" },
+      { label: "AWS Emulator", href: routes.emulator, icon: "emulator" },
     ],
   },
   {

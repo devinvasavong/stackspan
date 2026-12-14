@@ -11,6 +11,7 @@ export const routes = {
   connectRepository: "/repositories/connect",
   integrations: "/integrations",
   demo: "/demo",
+  emulator: "/emulator",
   usage: "/usage",
   settings: "/settings",
 } as const;

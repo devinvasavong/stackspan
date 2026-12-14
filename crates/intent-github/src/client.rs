@@ -9,6 +9,8 @@ use crate::{GitHubAppConfig, GitHubError, Installation, Repository, Secret};
 const PER_PAGE: usize = 100;
 /// Upper bound on pages fetched for one list, so a huge account can't stall a request.
 const MAX_PAGES: usize = 10;
+/// Largest file `read_text_file` accepts.
+const MAX_TEXT_FILE_BYTES: usize = 64 * 1024;
 
 /// A GitHub user access token. It is used once during the install callback
 /// and never stored.
@@ -198,18 +200,7 @@ impl GitHubClient {
         path: &str,
         git_ref: &str,
     ) -> Result<bool, GitHubError> {
-        let (owner, name) = full_name
-            .split_once('/')
-            .ok_or_else(|| GitHubError::InvalidRepositoryName(full_name.to_owned()))?;
-        let mut url = self.api_base.clone();
-        // Each segment is escaped separately, so a path can't escape the repository.
-        url.path_segments_mut()
-            .expect("the API base URL has a path")
-            .pop_if_empty()
-            .extend(["repos", owner, name, "contents"])
-            .extend(path.split('/'));
-        url.query_pairs_mut().append_pair("ref", git_ref);
-
+        let url = self.contents_url(full_name, path, git_ref)?;
         let response = self
             .http
             .get(url)
@@ -228,6 +219,85 @@ impl GitHubClient {
                 endpoint: format!("repos/{full_name}/contents/{path}"),
             }),
         }
+    }
+
+    /// A text file's contents, or `None` if it doesn't exist. Files larger
+    /// than `MAX_TEXT_FILE_BYTES` are refused: a policy file is a few hundred
+    /// bytes, and anything far bigger is not one.
+    pub async fn read_text_file(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<String>, GitHubError> {
+        let url = self.contents_url(full_name, path, git_ref)?;
+        let endpoint = || format!("repos/{full_name}/contents/{path}");
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(token.0.expose())
+            // Ask for the raw file instead of base64 inside JSON.
+            .header(ACCEPT, "application/vnd.github.raw+json")
+            .send()
+            .await?;
+        match response.status().as_u16() {
+            200 => {
+                let bytes = response.bytes().await?;
+                if bytes.len() > MAX_TEXT_FILE_BYTES {
+                    return Err(GitHubError::FileTooLarge(endpoint()));
+                }
+                String::from_utf8(bytes.to_vec())
+                    .map(Some)
+                    .map_err(|_| GitHubError::NotText(endpoint()))
+            }
+            404 => Ok(None),
+            status => Err(GitHubError::Api {
+                status,
+                endpoint: endpoint(),
+            }),
+        }
+    }
+
+    /// The signed-in user's login, recorded as the author of saved policies.
+    pub async fn user_login(&self, token: &UserToken) -> Result<String, GitHubError> {
+        #[derive(Deserialize)]
+        struct User {
+            login: String,
+        }
+
+        let url = self.api_base.join("user").expect("valid path");
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(token.0.expose())
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(GitHubError::Api {
+                status: status.as_u16(),
+                endpoint: "user".into(),
+            });
+        }
+        let User { login } = response.json().await?;
+        Ok(login)
+    }
+
+    /// `repos/{owner}/{name}/contents/{path}?ref={git_ref}`, with every
+    /// segment escaped so a path can't escape the repository.
+    fn contents_url(&self, full_name: &str, path: &str, git_ref: &str) -> Result<Url, GitHubError> {
+        let (owner, name) = full_name
+            .split_once('/')
+            .ok_or_else(|| GitHubError::InvalidRepositoryName(full_name.to_owned()))?;
+        let mut url = self.api_base.clone();
+        url.path_segments_mut()
+            .expect("the API base URL has a path")
+            .pop_if_empty()
+            .extend(["repos", owner, name, "contents"])
+            .extend(path.split('/'));
+        url.query_pairs_mut().append_pair("ref", git_ref);
+        Ok(url)
     }
 
     /// One authenticated GET of a paginated list endpoint. Generic over the

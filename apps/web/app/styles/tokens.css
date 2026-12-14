@@ -56,6 +56,7 @@
   --blue-700: #1b5f99;
   --blue-800: #0e538b;
   --blue-900: #1b3550;
+  --blue-950: #0f2236;
 
   /* Lava (brand) */
   --lava-50: #fff1ee;
@@ -66,10 +67,12 @@
   --lava-950: #2b1a18;
 
   /* Status */
+  --green-50: #e6f6ee;
   --green-300: #4ad69a;
   --green-400: #2fcb8b;
   --green-600: #0a8a5a;
   --green-700: #0b7048;
+  --green-950: #0b261b;
   --amber-50: #fff6e0;
   --amber-300: #ffc65c;
   --amber-400: #ffb938;
@@ -121,6 +124,15 @@
   --color-danger-text: var(--red-700);
   --color-danger-bg: var(--red-50);
   --color-on-status: var(--gray-0);
+  --color-success-bg: var(--green-50);
+  --color-info: var(--blue-600);
+  --color-info-text: var(--blue-700);
+  --color-info-bg: var(--blue-50);
+  /* Notice borders: the tone's solid color, softened against the tinted fill. */
+  --color-success-border: color-mix(in oklab, var(--color-success) 35%, var(--color-success-bg));
+  --color-info-border: color-mix(in oklab, var(--color-info) 30%, var(--color-info-bg));
+  --color-progress-border: color-mix(in oklab, var(--color-progress) 40%, var(--color-progress-bg));
+  --color-danger-border: color-mix(in oklab, var(--color-danger) 35%, var(--color-danger-bg));
 
   --color-focus: var(--blue-600);
   --color-chart-line: var(--blue-600);
@@ -197,6 +209,10 @@
   --color-danger-text: var(--red-300);
   --color-danger-bg: var(--red-950);
   --color-on-status: var(--ink-950);
+  --color-success-bg: var(--green-950);
+  --color-info: var(--blue-400);
+  --color-info-text: var(--blue-300);
+  --color-info-bg: var(--blue-950);
 
   --color-focus: var(--blue-400);
   --color-chart-line: var(--blue-400);

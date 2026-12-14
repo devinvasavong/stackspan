@@ -69,6 +69,8 @@ pub struct Repository {
 /// The result of a verified install: what was installed and what it can see.
 #[derive(Debug, Clone, Serialize)]
 pub struct VerifiedInstallation {
+    /// The GitHub login of the person who installed the app.
+    pub user: String,
     pub installation: Installation,
     pub scope: RepositoryScope,
 }
@@ -85,6 +87,7 @@ pub async fn verify_installation(
     installation_id: u64,
 ) -> Result<VerifiedInstallation, GitHubError> {
     let token = client.exchange_code(config, code).await?;
+    let user = client.user_login(&token).await?;
     let installation = client
         .find_user_installation(&token, installation_id)
         .await?;
@@ -93,6 +96,7 @@ pub async fn verify_installation(
         .await?;
     let scope = RepositoryScope::from_repositories(&installation, repositories);
     Ok(VerifiedInstallation {
+        user,
         installation,
         scope,
     })

@@ -27,6 +27,12 @@ pub enum GitHubError {
     #[error("GitHub returned {status} for {endpoint}")]
     Api { status: u16, endpoint: String },
 
+    #[error("{0} is larger than Intent reads")]
+    FileTooLarge(String),
+
+    #[error("{0} is not UTF-8 text")]
+    NotText(String),
+
     #[error("could not reach GitHub")]
     Transport(#[from] reqwest::Error),
 

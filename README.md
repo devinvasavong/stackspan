@@ -7,7 +7,7 @@ Intent is an evidence-led release control plane: it proposes and adapts CI plans
 - `apps/web` — Next.js dashboard design preview. Its run and audit information is illustrative, not connected to a repository or AWS.
 - `crates/intent-core` — Rust domain logic: a fail-closed required-check evaluator and the onboarding template rules.
 - `crates/intent-github` — Rust GitHub App client: install URL, CSRF state, user verification and repository scope. No server or AWS code.
-- `services/api` — Rust HTTP API (axum). Runs on Lambda behind API Gateway, or locally on port 8787. Routes: `GET /health`, `GET /github/install`, `GET /github/setup`, `GET /github/templates`.
+- `services/api` — Rust HTTP API (axum). Runs on Lambda behind API Gateway, or locally on port 8787. Routes include GitHub onboarding, policy management, and the local-only AWS Emulator inspector (`GET /emulator`, `GET /emulator/tables/{name}/items`).
 - `templates/repository` — the two workflows and release policy a connected repository needs; see its README.
 - `infra/terraform` — AWS foundation for Amplify Hosting, API Gateway, Lambda, DynamoDB, S3 evidence storage, IAM, and CloudWatch logs.
 - `infra/local` — Docker setup for the AWS Emulator, with AWS telemetry disabled.
@@ -42,9 +42,9 @@ npx --yes pnpm@10.32.1 install --frozen-lockfile
 npx --yes pnpm@10.32.1 dev
 ```
 
-Open <http://localhost:3000>. The API Lambda is deployed through API Gateway; its `GET /health` route is the only implemented endpoint at this stage.
+Open <http://localhost:3000>. The dashboard overview uses sample data; run the API separately for the repository and policy flows. The AWS Emulator explorer setup is described below.
 
-## Connect GitHub locally (onboarding steps 1 and 2)
+## Connect GitHub locally (onboarding steps 1–3)
 
 The API installs a GitHub App on one repository and verifies the install. You need your own GitHub App for development:
 
@@ -56,16 +56,24 @@ The API installs a GitHub App on one repository and verifies the install. You ne
 6. Create the app, then generate a client secret and a private key. The private key downloads as a `.pem` file; keep it outside the repository.
 7. Copy `services/api/.env.example` to `services/api/.env` and fill it in, including `GITHUB_APP_PRIVATE_KEY_PATH`. The `.env` file is gitignored; never commit it.
 
-Then run the API and dashboard:
+Then start AWS Emulator (see [Emulate AWS locally](#emulate-aws-locally)), the API through the wrapper, and the dashboard, each in its own terminal from the repository root:
 
 ```sh
-cd services/api && cargo run        # http://localhost:8787
-cd apps/web && npx --yes pnpm@10.32.1 dev
+docker compose -f infra/local/compose.yaml up --build    # AWS Emulator on 127.0.0.1:9297
+./scripts/with-local-aws.sh cargo run -p intent-api       # http://localhost:8787
+cd apps/web && npx --yes pnpm@10.32.1 dev                 # http://localhost:3000
 ```
 
-Open <http://localhost:3000/repositories/connect> and choose **Install on GitHub**. On GitHub, choose **Only select repositories** and pick one. After the install, the API answers with the installation and a `scope.status`, which is `single` when exactly one repository is selected.
+The API reads `services/api/.env` wherever it is started from.
 
-With a single repository, the API also checks step 2: the app requests a token limited to that repository with read-only contents access, then looks for `.github/workflows/intent-ci.yml`, `.github/workflows/intent-preview.yml` and `intent.policy.yml` on the default branch. The answer's `templates` lists each file, whether it is present and how to fix it. After adding files, open <http://localhost:8787/github/templates> to check again; a signed session cookie remembers the repository for one hour.
+Open <http://localhost:3000/repositories/connect> and choose **Install on GitHub**. On GitHub, choose **Only select repositories** and pick one. GitHub sends you to the API's callback, which verifies the install and redirects back to the connect page with `?result=` saying how it went. With exactly one repository, a signed session cookie remembers it for one hour; otherwise the page says how to fix the repository selection.
+
+The connect page then shows each step's real state:
+
+- **Step 2** asks the API for a token limited to that repository with read-only contents access, and looks for `.github/workflows/intent-ci.yml`, `.github/workflows/intent-preview.yml` and `intent.policy.yml` on the default branch. Missing files are listed; **Check again** re-runs the check after you add them.
+- **Step 3** is the release policy editor at <http://localhost:3000/policy>. It starts from the repository's `intent.policy.yml` (or a recommended policy), validates every rule in Rust (`intent-core`), and saves numbered, immutable versions. A save based on an outdated version is refused rather than overwriting someone else's. Without a connection, the page shows sample data.
+
+Saved versions go to the DynamoDB table named by `APP_STATE_TABLE`: in AWS Emulator locally, the Terraform table on AWS. Locally the API uses DynamoDB only when it runs through `scripts/with-local-aws.sh`, so it never reaches real AWS by accident, and it creates the table if it is missing. Otherwise, and if the emulator is down, versions are kept in memory and the API's log says so. Versions survive API restarts but not emulator restarts: the emulator keeps everything in memory. To run the DynamoDB test as well: `./scripts/with-local-aws.sh env DYNAMODB_TEST=1 cargo test -p intent-api dynamodb`.
 
 If the install covered all repositories or several, uninstall the app from **Settings → Applications → Installed GitHub Apps** and install it again with **Only select repositories**.
 
@@ -97,6 +105,14 @@ In another terminal, route AWS CLI or SDK commands through the wrapper:
 ```
 
 The wrapper verifies the local health endpoint and emulator-generated certificate/credentials, points AWS clients at the emulator, disables metadata credential lookup, and unsets common real-credential variables. Use it for every command you intend to run locally; a command launched without the wrapper can still use your regular AWS configuration. The default command should report the emulator's dummy account (`000000000000`), not your AWS account. AWS CLI v2.35.0 or later is recommended for the global endpoint configuration.
+
+The dashboard's **AWS Emulator** page (`http://localhost:3000/emulator`) provides a read-only DynamoDB browser when the API is launched through the wrapper. It lists tables and scans at most 50 items per table; it never exposes write operations. Start the API with:
+
+```sh
+./scripts/with-local-aws.sh cargo run -p intent-api
+```
+
+Keep the emulator terminal running, then open the dashboard. The page displays an unavailable state if the API was not started with the local endpoint and CA configuration. The inspector is disabled in Lambda and pins requests to the emulator's loopback endpoint; do not use it to inspect real AWS resources.
 
 The emulator is not a complete local AWS deployment environment. In particular, it does not reproduce Amplify Hosting's real build/deploy behavior, and passing emulator tests does not establish that Terraform will work against it or that a deployment is secure. Use it to develop/test supported AWS API interactions; validate Terraform plans and the eventual Amplify deployment in a dedicated AWS sandbox account.
 

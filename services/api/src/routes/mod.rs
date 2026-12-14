@@ -1,20 +1,44 @@
+mod emulator;
 mod github;
+mod policies;
 
 use axum::http::StatusCode;
+use axum::http::{Method, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::AppState;
 
 pub fn router(state: AppState) -> Router {
+    // The dashboard runs on another origin and calls these routes with the
+    // session cookie, so only its origin may read responses or send JSON.
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list([state.web_origin.clone()]))
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers([header::CONTENT_TYPE]);
+
     Router::new()
         .route("/health", get(health))
+        .route("/emulator", get(emulator::snapshot))
+        .route("/emulator/tables/{table_name}/items", get(emulator::items))
         .route("/github/install", get(github::start_install))
         .route("/github/setup", get(github::setup_callback))
         .route("/github/templates", get(github::recheck_templates))
+        .route("/session", get(policies::session))
+        .route(
+            "/repositories/{id}/policies",
+            get(policies::list).post(policies::create),
+        )
+        .route(
+            "/repositories/{id}/policies/validate",
+            post(policies::validate),
+        )
         .fallback(not_found)
+        .layer(cors)
         .with_state(state)
 }
 
@@ -40,7 +64,7 @@ mod tests {
     use std::sync::Arc;
 
     use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
+    use axum::http::{HeaderValue, Request, StatusCode, header};
     use tower::ServiceExt;
 
     use super::router;
@@ -74,6 +98,8 @@ mod tests {
             github,
             secure_cookies: true,
             session_key: session_key(),
+            policies: Default::default(),
+            web_origin: HeaderValue::from_static("http://localhost:3000"),
         })))
     }
 
@@ -119,21 +145,48 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
+    /// Where a redirect points.
+    fn location(response: &axum::response::Response) -> &str {
+        response.headers()[header::LOCATION].to_str().unwrap()
+    }
+
+    const CONNECT_PAGE: &str = "http://localhost:3000/repositories/connect?result=";
+
     #[tokio::test]
     async fn callback_rejects_a_missing_or_wrong_state() {
         let uri = "/github/setup?code=c&installation_id=1&setup_action=install&state=abc";
         let missing = get(app(true), uri, None).await;
-        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(missing.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&missing), format!("{CONNECT_PAGE}invalid_state"));
 
         let wrong = get(app(true), uri, Some("intent_gh_state=xyz")).await;
-        assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(location(&wrong), format!("{CONNECT_PAGE}invalid_state"));
+        assert!(
+            wrong
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .all(|c| { !c.to_str().unwrap().starts_with("intent_session=") })
+        );
     }
 
     #[tokio::test]
     async fn callback_reports_a_pending_org_approval() {
         let uri = "/github/setup?setup_action=request&state=abc";
         let response = get(app(true), uri, Some("intent_gh_state=abc")).await;
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            location(&response),
+            format!("{CONNECT_PAGE}pending_approval")
+        );
+    }
+
+    #[tokio::test]
+    async fn callback_reports_an_unconfigured_server() {
+        let response = get(app(false), "/github/setup?state=abc", None).await;
+        assert_eq!(
+            location(&response),
+            format!("{CONNECT_PAGE}github_not_configured")
+        );
     }
 
     #[tokio::test]
@@ -151,18 +204,20 @@ mod tests {
 
         // Signed with a different key: rejected too.
         let other = SessionKey::new(&[9u8; 32]).unwrap();
-        let session = OnboardingSession::new(1, 2, "octo/storefront".into(), "main".into());
+        let session =
+            OnboardingSession::new(1, 2, "octo/storefront".into(), "main".into(), "octo".into());
         let cookie = format!("intent_session={}", other.encode(&session));
         let wrong_key = get(app(true), "/github/templates", Some(&cookie)).await;
         assert_eq!(wrong_key.status(), StatusCode::UNAUTHORIZED);
     }
 
-    /// The whole of steps 1 and 2 against a mock GitHub: install callback,
-    /// session cookie, template check, then a re-check with the session.
-    #[tokio::test]
-    async fn install_then_check_templates_end_to_end() {
+    /// A mock GitHub where `octo` installed the app on `octo/storefront`
+    /// (installation 42, repository 7), whose default branch has only
+    /// `intent.policy.yml`, and the app wired to it. Keep the server alive for
+    /// the whole test: dropping it shuts the mock down.
+    async fn mock_github() -> (wiremock::MockServer, axum::Router) {
         use serde_json::{Value, json};
-        use wiremock::matchers::{method, path};
+        use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let github = MockServer::start().await;
@@ -174,6 +229,7 @@ mod tests {
                 200,
                 json!({ "access_token": "user-token" }),
             ),
+            ("GET", "/user", 200, json!({ "login": "octo-maintainer" })),
             (
                 "GET",
                 "/user/installations",
@@ -213,18 +269,32 @@ mod tests {
                 .mount(&github)
                 .await;
         }
+        // The raw file, for requests that ask for it.
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/storefront/contents/intent.policy.yml"))
+            .and(header("accept", "application/vnd.github.raw+json"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(include_str!(
+                "../../../../templates/repository/intent.policy.yml"
+            )))
+            .with_priority(1)
+            .mount(&github)
+            .await;
+
         let base = url::Url::parse(&format!("{}/", github.uri())).unwrap();
         let client = GitHubClient::with_base_urls(base.clone(), base).unwrap();
-        let app = app_with(Some(client));
+        (github, app_with(Some(client)))
+    }
 
-        // Step 1 + 2: GitHub redirects back after the install.
+    /// Runs the install callback and returns the session cookie.
+    async fn install(app: &axum::Router) -> String {
         let response = get(
             app.clone(),
             "/github/setup?code=c&installation_id=42&setup_action=install&state=s",
             Some("intent_gh_state=s"),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), format!("{CONNECT_PAGE}connected"));
         let cookies: Vec<String> = response
             .headers()
             .get_all(header::SET_COOKIE)
@@ -232,15 +302,29 @@ mod tests {
             .map(|v| v.to_str().unwrap().to_owned())
             .collect();
         assert_eq!(cookies.len(), 2, "clears the state and sets the session");
-        let session = cookies
+        cookies
             .iter()
             .find(|c| c.starts_with("intent_session="))
             .and_then(|c| c.split(';').next())
             .unwrap()
-            .to_owned();
+            .to_owned()
+    }
 
-        let body = json_body(response).await;
-        assert_eq!(body["scope"]["status"], "single");
+    /// Steps 1 and 2: install callback, session cookie, template check, then a
+    /// re-check with the session.
+    #[tokio::test]
+    async fn install_then_check_templates_end_to_end() {
+        let (_github, app) = mock_github().await;
+        let session = install(&app).await;
+
+        let me = json_body(get(app.clone(), "/session", Some(&session)).await).await;
+        assert_eq!(me["login"], "octo-maintainer");
+        assert_eq!(me["repository"], "octo/storefront");
+
+        let check = get(app, "/github/templates", Some(&session)).await;
+        assert_eq!(check.status(), StatusCode::OK);
+        let body = json_body(check).await;
+        assert_eq!(body["repository"], "octo/storefront");
         assert_eq!(body["templates"]["status"], "checked");
         assert_eq!(body["templates"]["ready"], false);
         let missing: Vec<&str> = body["templates"]["files"]
@@ -257,13 +341,150 @@ mod tests {
                 ".github/workflows/intent-preview.yml"
             ]
         );
+    }
 
-        // Re-check later with only the session cookie.
-        let recheck = get(app, "/github/templates", Some(&session)).await;
-        assert_eq!(recheck.status(), StatusCode::OK);
-        let body = json_body(recheck).await;
-        assert_eq!(body["repository"], "octo/storefront");
-        assert_eq!(body["templates"]["status"], "checked");
+    /// Step 3: load, validate and save policy versions.
+    #[tokio::test]
+    async fn policy_editor_end_to_end() {
+        use serde_json::json;
+
+        let (_github, app) = mock_github().await;
+        let session = install(&app).await;
+
+        let me = json_body(get(app.clone(), "/session", Some(&session)).await).await;
+        assert_eq!(me["repository_id"], 7);
+        assert_eq!(me["login"], "octo-maintainer");
+
+        // Nothing saved yet: the repository's own file is offered.
+        let listing = get(app.clone(), "/repositories/7/policies", Some(&session)).await;
+        assert_eq!(listing.status(), StatusCode::OK);
+        let listing = json_body(listing).await;
+        assert_eq!(listing["versions"], json!([]));
+        assert_eq!(listing["repository_file"]["status"], "found");
+        let mut draft = listing["repository_file"]["policy"].clone();
+
+        // An invalid draft is explained, field by field, and not saved.
+        draft["release"]["required_checks"] = json!(["unit_tests"]);
+        let checked = post(
+            &app,
+            "/repositories/7/policies/validate",
+            &session,
+            draft.clone(),
+        )
+        .await;
+        let checked = json_body(checked).await;
+        assert_eq!(checked["valid"], false);
+        assert_eq!(checked["issues"][0]["field"], "required_checks");
+        let refused = post(
+            &app,
+            "/repositories/7/policies",
+            &session,
+            json!({ "expected_version": null, "policy": draft }),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // A valid draft becomes version 1, recorded with who saved it.
+        let starter = listing["starter"].clone();
+        let saved = post(
+            &app,
+            "/repositories/7/policies",
+            &session,
+            json!({ "expected_version": null, "policy": starter }),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::CREATED);
+        let saved = json_body(saved).await;
+        assert_eq!(saved["version"]["version"], 1);
+        assert_eq!(saved["version"]["created_by"], "octo-maintainer");
+
+        // Saving again from the same starting point is a conflict.
+        let stale = post(
+            &app,
+            "/repositories/7/policies",
+            &session,
+            json!({ "expected_version": null, "policy": listing["starter"] }),
+        )
+        .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(stale).await["current_version"], 1);
+
+        // Once saved, the listing shows versions and stops reading the file.
+        let listing =
+            json_body(get(app.clone(), "/repositories/7/policies", Some(&session)).await).await;
+        assert_eq!(listing["versions"].as_array().unwrap().len(), 1);
+        assert!(listing["repository_file"].is_null());
+
+        // Another repository's id is refused, and so is a non-JSON body.
+        let other = get(app.clone(), "/repositories/8/policies", Some(&session)).await;
+        assert_eq!(other.status(), StatusCode::FORBIDDEN);
+        let form = app
+            .clone()
+            .oneshot(
+                Request::post("/repositories/7/policies")
+                    .header(header::COOKIE, &session)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from("expected_version=1"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(form.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    #[tokio::test]
+    async fn cors_allows_only_the_dashboard() {
+        let preflight = |origin: &'static str| {
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/repositories/7/policies")
+                .header(header::ORIGIN, origin)
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let allowed = app(true)
+            .oneshot(preflight("http://localhost:3000"))
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "http://localhost:3000"
+        );
+        assert_eq!(
+            allowed.headers()[header::ACCESS_CONTROL_ALLOW_CREDENTIALS],
+            "true"
+        );
+
+        let other = app(true)
+            .oneshot(preflight("https://evil.example"))
+            .await
+            .unwrap();
+        assert!(
+            other
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+    }
+
+    async fn post(
+        app: &axum::Router,
+        uri: &str,
+        cookie: &str,
+        body: serde_json::Value,
+    ) -> axum::response::Response {
+        app.clone()
+            .oneshot(
+                Request::post(uri)
+                    .header(header::COOKIE, cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
     }
 
     async fn json_body(response: axum::response::Response) -> serde_json::Value {

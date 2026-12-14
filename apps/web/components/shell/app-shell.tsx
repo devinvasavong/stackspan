@@ -105,7 +105,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
           <Breadcrumbs pathname={pathname} />
           <div className="topbar-end">
-            <span className="badge badge-outline">Sample data</span>
+            <span className="badge badge-outline">
+              {pathname === routes.emulator ? "Local emulator · read-only" : "Sample data"}
+            </span>
             <ThemeToggle />
           </div>
         </header>
