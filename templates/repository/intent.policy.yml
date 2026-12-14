@@ -1,7 +1,9 @@
 # Intent release policy (PRD §8).
 #
-# Intent reads this file from the default branch only, so a pull request can't
-# loosen the policy it is judged by. Change it through review like any code.
+# The starting point for this repository's policy. When the repository is
+# connected, Intent offers this file (from the default branch) in its policy
+# editor; once a version is saved there, Intent's saved, numbered versions are
+# what releases are judged by, and edits happen in the editor.
 # The planner may add checks but can never remove one required here.
 
 version: 1
