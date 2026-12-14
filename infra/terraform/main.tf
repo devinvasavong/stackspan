@@ -105,7 +105,22 @@ resource "aws_iam_role_policy" "api" {
           "logs:CreateLogStream",
           "logs:PutLogEvents"
         ]
-        Resource = "${aws_cloudwatch_log_group.api.arn}:*"
+        Resource = [
+          "${aws_cloudwatch_log_group.api.arn}:*",
+          "${aws_cloudwatch_log_group.worker.arn}:*"
+        ]
+      },
+      {
+        # The API queues work; the worker (same role) receives it.
+        Effect = "Allow"
+        Action = [
+          "sqs:SendMessage",
+          "sqs:ReceiveMessage",
+          "sqs:DeleteMessage",
+          "sqs:ChangeMessageVisibility",
+          "sqs:GetQueueAttributes"
+        ]
+        Resource = aws_sqs_queue.work.arn
       },
       {
         Effect = "Allow"
@@ -149,6 +164,22 @@ resource "aws_iam_role_policy" "api" {
   })
 }
 
+# The API and its queue worker run the same binary with the same settings;
+# the worker adds INTENT_ROLE=worker (worker.tf).
+locals {
+  api_environment = {
+    APP_STATE_TABLE    = aws_dynamodb_table.app_state.name
+    EVIDENCE_BUCKET    = aws_s3_bucket.evidence.bucket
+    APP_ENV            = "hackathon"
+    INTENT_SECRETS_ARN = aws_secretsmanager_secret.api.arn
+    GITHUB_APP_SLUG    = var.github_app_slug
+    GITHUB_CLIENT_ID   = var.github_client_id
+    WEB_ORIGIN         = var.web_origin
+    BEDROCK_MODEL_ID   = var.bedrock_model_id
+    INTENT_QUEUE_URL   = aws_sqs_queue.work.url
+  }
+}
+
 resource "aws_lambda_function" "api" {
   function_name    = "${var.name_prefix}-api"
   role             = aws_iam_role.api.arn
@@ -163,16 +194,7 @@ resource "aws_lambda_function" "api" {
   memory_size = 256
 
   environment {
-    variables = {
-      APP_STATE_TABLE    = aws_dynamodb_table.app_state.name
-      EVIDENCE_BUCKET    = aws_s3_bucket.evidence.bucket
-      APP_ENV            = "hackathon"
-      INTENT_SECRETS_ARN = aws_secretsmanager_secret.api.arn
-      GITHUB_APP_SLUG    = var.github_app_slug
-      GITHUB_CLIENT_ID   = var.github_client_id
-      WEB_ORIGIN         = var.web_origin
-      BEDROCK_MODEL_ID   = var.bedrock_model_id
-    }
+    variables = local.api_environment
   }
 
   depends_on = [aws_iam_role_policy.api]

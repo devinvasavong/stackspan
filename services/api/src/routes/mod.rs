@@ -132,6 +132,7 @@ mod tests {
             web_origin: HeaderValue::from_static("http://localhost:3000"),
             webhook_secret: Some(WEBHOOK_SECRET.to_vec()),
             planner: None,
+            queue: crate::queue::Queue::InProcess,
         })))
     }
 

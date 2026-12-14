@@ -11,9 +11,8 @@ use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
 use crate::analysis::analyze_run;
-use crate::collector::collect;
-use crate::dispatcher::dispatch_ready;
 use crate::planner::plan_and_save;
+use crate::queue::Task;
 use crate::store::RunState;
 use crate::webhook::{
     PullRequestDelivery, parse_pull_request, parse_workflow_run, signature_matches,
@@ -112,37 +111,20 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
             analysis = "not_saved";
         } else if analyzed {
             // Policy-only planning is instant, so it happens now. A model call
-            // can take seconds: it runs after GitHub gets its answer.
-            if state.planner.is_some() {
-                let state = state.clone();
-                let (repository_id, run_id) = (run.repository_id, run.id.clone());
-                tokio::spawn(async move {
-                    if plan_and_save(&state, repository_id, &run_id).await.is_err() {
-                        eprintln!("planning run {run_id} failed to save");
-                    } else if dispatch_ready(&state, repository_id, &run_id, None)
-                        .await
-                        .is_err()
-                    {
-                        eprintln!("dispatching run {run_id} failed to save");
-                    }
-                });
-            } else if plan_and_save(&state, run.repository_id, &run.id)
-                .await
-                .is_ok()
+            // can take seconds, and dispatch calls GitHub once per ready node:
+            // both happen in a task after GitHub gets its answer.
+            if state.planner.is_none()
+                && plan_and_save(&state, run.repository_id, &run.id)
+                    .await
+                    .is_ok()
             {
                 analysis = "planned";
-                // Dispatch calls GitHub once per ready node: after the answer.
-                let state = state.clone();
-                let (repository_id, run_id) = (run.repository_id, run.id.clone());
-                tokio::spawn(async move {
-                    if dispatch_ready(&state, repository_id, &run_id, None)
-                        .await
-                        .is_err()
-                    {
-                        eprintln!("dispatching run {run_id} failed to save");
-                    }
-                });
             }
+            let task = Task::Advance {
+                repository_id: run.repository_id,
+                run_id: run.id.clone(),
+            };
+            state.enqueue(task, delivery).await;
         }
     }
     accepted(json!({
@@ -187,17 +169,14 @@ async fn workflow_run(state: &AppState, delivery: &str, body: &[u8]) -> Response
     }) else {
         return accepted(json!({ "status": "ignored", "reason": "not an Intent run" }));
     };
-    let state = state.clone();
-    let run_id = run.id.clone();
     let installation = Some(event.installation_id).filter(|id| *id != 0);
-    tokio::spawn(async move {
-        if collect(&state, event.repository_id, &run.id, installation)
-            .await
-            .is_err()
-        {
-            eprintln!("collecting results for run {} failed to save", run.id);
-        }
-    });
+    let task = Task::Collect {
+        repository_id: event.repository_id,
+        run_id: run.id.clone(),
+        installation_id: installation,
+    };
+    state.enqueue(task, delivery).await;
+    let run_id = run.id;
     accepted(json!({ "status": "collecting", "run_id": run_id }))
 }
 

@@ -10,6 +10,7 @@ mod collector;
 mod dispatcher;
 mod onboarding;
 mod planner;
+mod queue;
 mod routes;
 mod session;
 mod settings;
@@ -44,6 +45,8 @@ pub struct Inner {
     pub webhook_secret: Option<Vec<u8>>,
     /// Bedrock, when `BEDROCK_MODEL_ID` is set; plans come from the policy alone otherwise.
     pub planner: Option<planner::Planner>,
+    /// Where work after a webhook's answer goes: SQS when deployed.
+    pub queue: queue::Queue,
 }
 
 pub struct GitHub {
@@ -107,9 +110,23 @@ async fn main() -> Result<(), lambda_http::Error> {
             .filter(|secret| !secret.is_empty())
             .map(String::into_bytes),
         planner: planner::Planner::from_env().await,
+        queue: queue::Queue::from_env(on_lambda).await,
     }));
-    let app = routes::router(state);
 
+    // The same binary is the queue's worker (see queue.rs): Terraform deploys
+    // it twice, once with INTENT_ROLE=worker behind the SQS event source.
+    if on_lambda && std::env::var("INTENT_ROLE").as_deref() == Ok("worker") {
+        use lambda_http::{LambdaEvent, lambda_runtime, service_fn};
+        let handler = service_fn(
+            move |event: LambdaEvent<aws_lambda_events::event::sqs::SqsEvent>| {
+                let state = state.clone();
+                async move { Ok::<_, lambda_http::Error>(queue::handle(&state, event.payload).await) }
+            },
+        );
+        return lambda_runtime::run(handler).await;
+    }
+
+    let app = routes::router(state);
     if on_lambda {
         lambda_http::run(app).await
     } else {

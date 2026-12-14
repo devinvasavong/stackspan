@@ -37,3 +37,8 @@ output "preview_role_arn" {
   description = "Set as the preview repository's INTENT_PREVIEW_ROLE_ARN variable (and in Intent's preview target)."
   value       = local.preview_enabled ? aws_iam_role.preview[0].arn : null
 }
+
+output "work_dead_letter_queue_url" {
+  description = "Tasks that failed five times. Look here if a run stops moving."
+  value       = aws_sqs_queue.work_dead_letter.url
+}
