@@ -120,6 +120,8 @@ export type LiveRun = {
   base_ref: string;
   jobs: Job[];
   dispatch_error: string | null;
+  /** Why the latest read of results from GitHub didn't work. */
+  collect_error: string | null;
 };
 
 export type RunStatus =
@@ -130,6 +132,8 @@ export type RunStatus =
   | "dispatching"
   | "executing"
   | "dispatch_failed"
+  | "checks_passed"
+  | "checks_failed"
   | "superseded";
 
 /** `intent_core::dispatch::Job`: one dispatch of a plan node's workflow. */
@@ -137,12 +141,20 @@ export type Job = {
   node_id: string;
   attempt: number;
   workflow: string;
-  status: "dispatched" | "dispatch_failed" | "succeeded" | "failed";
+  status: "dispatched" | "dispatch_failed" | "succeeded" | "failed" | "inconclusive";
   workflow_run_id: number | null;
   html_url: string | null;
   /** Seconds since 1970. */
   dispatched_at: number;
   error: string | null;
+  /** GitHub's result, once collected (`intent_core::results::Evidence`). */
+  evidence: {
+    conclusion: string | null;
+    workflow_sha: string;
+    run_attempt: number;
+    artifacts: { id: number; name: string; digest: string | null; size_in_bytes: number; expired: boolean }[];
+    collected_at: number;
+  } | null;
 };
 
 /** `intent_core::plan::CompiledPlan`: what may run, after the compiler. */
@@ -226,6 +238,8 @@ export const api = {
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/plan`, { method: "POST", body: {} }),
   dispatchRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/dispatch`, { method: "POST", body: {} }),
+  collectRun: (repositoryId: number, runId: string) =>
+    call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/collect`, { method: "POST", body: {} }),
   analyzeRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/analyze`, { method: "POST", body: {} }),
   run: (repositoryId: number, runId: string) =>

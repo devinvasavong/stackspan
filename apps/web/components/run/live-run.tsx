@@ -54,6 +54,26 @@ export function LiveRunDetail({ runId }: { runId: string }) {
     };
   }, [settling, repositoryId, runId]);
 
+  // While checks run, ask the API to read finished results from GitHub. The
+  // workflow_run webhook usually gets there first; this covers a missed one.
+  // Only while the tab is visible, for at most 30 minutes.
+  const executing = current?.status === "executing";
+  useEffect(() => {
+    if (!executing || repositoryId === null) return;
+    let tries = 0;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      if (++tries > 180) clearInterval(timer);
+      const result = await api.collectRun(repositoryId, runId);
+      if (!stopped && result.ok) setUpdated(result.data.run);
+    }, 10000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [executing, repositoryId, runId]);
+
   if (state.kind === "loading") {
     return (
       <>
@@ -118,7 +138,7 @@ export function LiveRunDetail({ runId }: { runId: string }) {
 
       <RunNotice run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
 
-      {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} />}
+      {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} />}
 
       {run.analysis && <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} />}
 
@@ -261,10 +281,39 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
     );
   }
   if (run.status === "executing") {
-    const running = run.jobs.filter((j) => j.status === "dispatched").length;
+    const running = [...latestJobs(run.jobs).values()].filter((j) => j.status === "dispatched").length;
+    if (run.collect_error) {
+      return (
+        <Notice tone="warning" title="Couldn't read results from GitHub">
+          {run.collect_error}
+        </Notice>
+      );
+    }
     return (
       <Notice tone="info" title="Checks are running in GitHub Actions">
-        {running === 1 ? "1 workflow was" : `${running} workflows were`} dispatched on {run.base_ref}. Later checks start when the ones they wait on finish.
+        {running === 1 ? "1 workflow is" : `${running} workflows are`} running on {run.base_ref}. Results are read from GitHub as each one finishes, and the checks that wait on them start then.
+      </Notice>
+    );
+  }
+  if (run.status === "checks_passed") {
+    return (
+      <Notice tone="success" title="Every planned check passed">
+        Each result was read from GitHub&apos;s own record of the workflow run Intent started. Policy evaluation and approval come next.
+      </Notice>
+    );
+  }
+  if (run.status === "checks_failed") {
+    const stopped = [...latestJobs(run.jobs).values()].filter((j) => j.status === "failed" || j.status === "inconclusive");
+    return (
+      <Notice tone="danger" title={stopped.length === 1 ? "A check didn't pass" : `${stopped.length} checks didn't pass`}>
+        <ul>
+          {stopped.map((j) => (
+            <li key={j.node_id}>
+              <strong>{toolLabels[j.node_id] ?? j.node_id}</strong>: {j.error ?? "It didn't pass."}
+            </li>
+          ))}
+        </ul>
+        Checks that wait on {stopped.length === 1 ? "it" : "them"} didn&apos;t run. Push a fix to start a new run.
       </Notice>
     );
   }
@@ -291,6 +340,7 @@ const jobStates: Record<Job["status"], { label: string; tone: Tone }> = {
   dispatch_failed: { label: "Not started", tone: "danger" },
   succeeded: { label: "Passed", tone: "success" },
   failed: { label: "Failed", tone: "danger" },
+  inconclusive: { label: "Doesn't count", tone: "danger" },
 };
 
 /** The newest attempt for each node. */
@@ -412,8 +462,15 @@ function originLabel(origin: CompiledPlan["nodes"][number]["origin"]) {
 }
 
 /** The execution graph (FR-06): stages by dependency depth, then each node. */
-function PlanView({ plan, jobs }: { plan: CompiledPlan; jobs: Job[] }) {
+function PlanView({ plan, jobs, runStatus }: { plan: CompiledPlan; jobs: Job[]; runStatus: LiveRun["status"] }) {
   const latest = latestJobs(jobs);
+  // Before dispatch a node has no job and needs no label.
+  const unstarted =
+    runStatus === "executing" || runStatus === "dispatching"
+      ? { label: "Waiting", tone: "pending" as Tone }
+      : runStatus === "checks_failed"
+        ? { label: "Not run", tone: "neutral" as Tone }
+        : null;
   const depth = new Map<string, number>();
   for (const node of plan.nodes) {
     depth.set(node.id, node.depends_on.reduce((d, dep) => Math.max(d, (depth.get(dep) ?? 0) + 1), 0));
@@ -461,8 +518,13 @@ function PlanView({ plan, jobs }: { plan: CompiledPlan; jobs: Job[] }) {
                             <span className="mono muted">{job.workflow}</span>
                           )}
                         </div>
+                      ) : unstarted ? (
+                        <div className="plan-node-job">
+                          <Status tone={unstarted.tone} label={unstarted.label} />
+                        </div>
                       ) : null}
-                      {job?.error ? <p className="plan-node-error">{job.error}</p> : null}
+                      {job?.error && job.status !== "succeeded" ? <p className="plan-node-error">{job.error}</p> : null}
+                      {job?.evidence ? <EvidenceLine job={job} /> : null}
                     </li>
                   );
                 })}
@@ -481,6 +543,22 @@ function PlanView({ plan, jobs }: { plan: CompiledPlan; jobs: Job[] }) {
         )}
       </div>
     </Card>
+  );
+}
+
+/** What a result rests on: the artifact GitHub hashed, and the workflow revision. */
+function EvidenceLine({ job }: { job: Job }) {
+  const evidence = job.evidence!;
+  const artifact = evidence.artifacts.find((a) => a.name.startsWith("build-") && a.digest);
+  return (
+    <p className="plan-node-evidence">
+      {artifact ? (
+        <>
+          Artifact <span className="mono" title={artifact.digest ?? undefined}>{artifact.digest!.slice(0, 19)}…</span> ·{" "}
+        </>
+      ) : null}
+      Workflow at <span className="mono">{evidence.workflow_sha.slice(0, 7)}</span>
+    </p>
   );
 }
 

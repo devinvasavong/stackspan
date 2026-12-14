@@ -121,3 +121,49 @@ async fn dispatches_on_the_given_ref_and_reads_the_run() {
         );
     }
 }
+
+#[tokio::test]
+async fn reads_a_workflow_run_and_its_artifacts() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/42/access_tokens"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/app/actions/runs/99"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 99, "event": "workflow_dispatch", "path": ".github/workflows/intent-ci.yml",
+            "head_branch": "main", "head_sha": "f00d", "status": "completed", "conclusion": "success",
+            "run_attempt": 1, "html_url": "https://github.com/octo/app/actions/runs/99",
+            "repository": { "id": 7, "full_name": "octo/app" }, "name": "Intent CI"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/app/actions/runs/99/artifacts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 1,
+            "artifacts": [{ "id": 5, "name": "build-abc", "digest": "sha256:01", "size_in_bytes": 12, "expired": false }]
+        })))
+        .mount(&server)
+        .await;
+
+    let github = client(&server);
+    let token = github.actions_token(&config(), 42, 7).await.unwrap();
+    let run = github.workflow_run(&token, "octo/app", 99).await.unwrap();
+    assert_eq!(
+        (
+            run.repository.id,
+            run.conclusion.as_deref(),
+            run.run_attempt
+        ),
+        (7, Some("success"), 1)
+    );
+    let artifacts = github
+        .workflow_run_artifacts(&token, "octo/app", 99)
+        .await
+        .unwrap();
+    assert_eq!(artifacts[0].digest.as_deref(), Some("sha256:01"));
+    assert!(github.workflow_run(&token, "../x", 99).await.is_err());
+}

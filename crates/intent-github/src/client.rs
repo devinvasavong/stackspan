@@ -318,6 +318,47 @@ impl GitHubClient {
         Ok(response.json::<DispatchedRun>().await.ok())
     }
 
+    /// One workflow run (FR-08). Needs Actions: read.
+    pub async fn workflow_run(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        run_id: u64,
+    ) -> Result<WorkflowRun, GitHubError> {
+        let (owner, name) = split_full_name(full_name)?;
+        self.get(
+            &token.0,
+            &format!("repos/{owner}/{name}/actions/runs/{run_id}"),
+            1,
+            1,
+        )
+        .await
+    }
+
+    /// A workflow run's artifacts: names, ids and the digests GitHub computed.
+    /// The first 100 are plenty for Intent's workflows, which upload two.
+    pub async fn workflow_run_artifacts(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        run_id: u64,
+    ) -> Result<Vec<WorkflowArtifact>, GitHubError> {
+        #[derive(Deserialize)]
+        struct Page {
+            artifacts: Vec<WorkflowArtifact>,
+        }
+        let (owner, name) = split_full_name(full_name)?;
+        let page: Page = self
+            .get(
+                &token.0,
+                &format!("repos/{owner}/{name}/actions/runs/{run_id}/artifacts"),
+                1,
+                100,
+            )
+            .await?;
+        Ok(page.artifacts)
+    }
+
     async fn repository_token(
         &self,
         config: &GitHubAppConfig,
@@ -547,6 +588,44 @@ pub struct PullRequestFiles {
     pub head_sha: String,
     pub changed_files: u64,
     pub files: Vec<PullRequestFile>,
+}
+
+/// `GET /repos/{owner}/{repo}/actions/runs/{id}`, the fields Intent judges.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WorkflowRun {
+    pub id: u64,
+    pub event: String,
+    pub path: String,
+    pub head_branch: Option<String>,
+    pub head_sha: String,
+    pub status: Option<String>,
+    pub conclusion: Option<String>,
+    #[serde(default = "first_attempt")]
+    pub run_attempt: u32,
+    pub html_url: String,
+    pub repository: RunRepository,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RunRepository {
+    pub id: u64,
+}
+
+fn first_attempt() -> u32 {
+    1
+}
+
+/// One artifact of a workflow run.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WorkflowArtifact {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub digest: Option<String>,
+    #[serde(default)]
+    pub size_in_bytes: u64,
+    #[serde(default)]
+    pub expired: bool,
 }
 
 /// GitHub's answer to a dispatch with `return_run_details`.

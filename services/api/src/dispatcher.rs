@@ -57,6 +57,7 @@ pub async fn dispatch_ready(
                     Ok(()) => {
                         run.status = RunState::Executing;
                         run.dispatch_error = None;
+                        crate::collector::settle(run);
                     }
                     Err(message) => {
                         run.status = RunState::DispatchFailed;
@@ -123,6 +124,7 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
                 html_url: dispatched.map(|d| d.html_url),
                 dispatched_at: now(),
                 error: None,
+                evidence: None,
             },
             Err(message) => Job {
                 node_id: node.id.clone(),
@@ -133,23 +135,28 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
                 html_url: None,
                 dispatched_at: now(),
                 error: Some(message),
+                evidence: None,
             },
         });
     }
     jobs
 }
 
-/// `Ok` when something is running (or done); otherwise the first reason.
+/// `Ok` when something is running, or nothing failed to start; otherwise
+/// the first reason, so the run can be dispatched again instead of waiting
+/// on nothing.
 fn summarize(jobs: &[Job]) -> Result<(), String> {
     let latest = latest(jobs);
-    if latest
-        .values()
-        .any(|j| j.status != JobStatus::DispatchFailed)
+    if latest.values().any(|j| j.status == JobStatus::Dispatched)
+        || latest
+            .values()
+            .all(|j| j.status != JobStatus::DispatchFailed)
     {
         return Ok(());
     }
     Err(latest
         .values()
+        .filter(|j| j.status == JobStatus::DispatchFailed)
         .find_map(|j| j.error.clone())
         .unwrap_or_else(|| "No job could be started.".into()))
 }
@@ -172,7 +179,7 @@ fn explain(err: &GitHubError) -> String {
     }
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

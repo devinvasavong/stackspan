@@ -119,6 +119,48 @@ pub fn parse_pull_request(body: &[u8]) -> Option<PullRequestDelivery> {
     })))
 }
 
+/// A finished workflow run: which one to read. The result itself is always
+/// read from GitHub's API, never taken from the delivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunEvent {
+    pub repository_id: u64,
+    pub workflow_run_id: u64,
+    pub installation_id: u64,
+}
+
+/// Parses a `workflow_run` payload. `Some(None)` for an action Intent doesn't
+/// act on (requested, in_progress); `None` when it isn't a payload at all.
+pub fn parse_workflow_run(body: &[u8]) -> Option<Option<WorkflowRunEvent>> {
+    #[derive(Deserialize)]
+    struct Payload {
+        action: String,
+        workflow_run: Run,
+        repository: Repository,
+        installation: Option<Installation>,
+    }
+    #[derive(Deserialize)]
+    struct Run {
+        id: u64,
+    }
+    #[derive(Deserialize)]
+    struct Repository {
+        id: u64,
+    }
+    #[derive(Deserialize)]
+    struct Installation {
+        id: u64,
+    }
+    let payload: Payload = serde_json::from_slice(body).ok()?;
+    if payload.action != "completed" {
+        return Some(None);
+    }
+    Some(Some(WorkflowRunEvent {
+        repository_id: payload.repository.id,
+        workflow_run_id: payload.workflow_run.id,
+        installation_id: payload.installation.map_or(0, |i| i.id),
+    }))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -86,7 +86,11 @@ pub struct Job {
     pub html_url: Option<String>,
     /// Seconds since 1970.
     pub dispatched_at: u64,
+    /// Why it didn't start, didn't count or failed.
     pub error: Option<String>,
+    /// GitHub's result, once collected (FR-08).
+    #[serde(default)]
+    pub evidence: Option<crate::results::Evidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +102,9 @@ pub enum JobStatus {
     DispatchFailed,
     Succeeded,
     Failed,
+    /// Finished, but the result can't count: cancelled, re-run by hand,
+    /// missing its artifact, or not the run Intent dispatched.
+    Inconclusive,
 }
 
 /// Nodes that can start now: not started yet, and every dependency's latest
@@ -179,6 +186,7 @@ mod tests {
             html_url: None,
             dispatched_at: 0,
             error: None,
+            evidence: None,
         }
     }
 

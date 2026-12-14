@@ -11,9 +11,13 @@ use super::error;
 use super::policies::{authorize, storage_unavailable};
 use crate::AppState;
 use crate::analysis::analyze_run;
+use crate::collector::collect;
 use crate::dispatcher::dispatch_ready;
 use crate::planner::plan_and_save;
-use crate::webhook::{PullRequestDelivery, parse_pull_request, signature_matches};
+use crate::store::RunState;
+use crate::webhook::{
+    PullRequestDelivery, parse_pull_request, parse_workflow_run, signature_matches,
+};
 
 /// Verifies, deduplicates and applies one delivery. Anything GitHub should not
 /// retry (an ignored event, a duplicate) gets a 2xx; a storage outage gets a
@@ -56,6 +60,7 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
     match header("x-github-event") {
         "ping" => return (StatusCode::OK, Json(json!({ "status": "pong" }))).into_response(),
         "pull_request" => {}
+        "workflow_run" => return workflow_run(&state, delivery, &body).await,
         other => return accepted(json!({ "status": "ignored", "event": other })),
     }
     let event = match parse_pull_request(&body) {
@@ -147,6 +152,53 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
         "run_id": received.run_id,
         "analysis": analysis,
     }))
+}
+
+/// A workflow run finished: find the Intent run that dispatched it and
+/// collect its results after GitHub gets its answer.
+async fn workflow_run(state: &AppState, delivery: &str, body: &[u8]) -> Response {
+    let event = match parse_workflow_run(body) {
+        Some(Some(event)) => event,
+        Some(None) => return accepted(json!({ "status": "ignored" })),
+        None => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "invalid_payload",
+                "Not a workflow_run payload.",
+            );
+        }
+    };
+    match state.store.record_delivery(delivery).await {
+        Ok(true) => {}
+        Ok(false) => return accepted(json!({ "status": "duplicate" })),
+        Err(_) => return storage_unavailable(),
+    }
+    // Only an executing run waits on results, and only its own jobs' runs.
+    let runs = match state.store.runs(event.repository_id).await {
+        Ok(runs) => runs,
+        Err(_) => return storage_unavailable(),
+    };
+    let Some(run) = runs.into_iter().find(|run| {
+        run.status == RunState::Executing
+            && run
+                .jobs
+                .iter()
+                .any(|job| job.workflow_run_id == Some(event.workflow_run_id))
+    }) else {
+        return accepted(json!({ "status": "ignored", "reason": "not an Intent run" }));
+    };
+    let state = state.clone();
+    let run_id = run.id.clone();
+    let installation = Some(event.installation_id).filter(|id| *id != 0);
+    tokio::spawn(async move {
+        if collect(&state, event.repository_id, &run.id, installation)
+            .await
+            .is_err()
+        {
+            eprintln!("collecting results for run {} failed to save", run.id);
+        }
+    });
+    accepted(json!({ "status": "collecting", "run_id": run_id }))
 }
 
 fn accepted(body: serde_json::Value) -> Response {

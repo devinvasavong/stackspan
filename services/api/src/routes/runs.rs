@@ -159,3 +159,39 @@ pub async fn dispatch(
         Err(_) => storage_unavailable(),
     }
 }
+
+/// `POST /repositories/{id}/runs/{run_id}/collect`: read finished results
+/// from GitHub now (FR-08), for when a webhook was missed.
+pub async fn collect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repository_id, run_id)): Path<(u64, String)>,
+) -> Response {
+    let session = match authorize(&state, &headers, repository_id) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !is_run_id(&run_id) {
+        return error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "There's no run with that id in this repository.",
+        );
+    }
+    match crate::collector::collect(
+        &state,
+        repository_id,
+        &run_id,
+        Some(session.installation_id),
+    )
+    .await
+    {
+        Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
+        Ok(None) => error(
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "There's no run with that id in this repository.",
+        ),
+        Err(_) => storage_unavailable(),
+    }
+}

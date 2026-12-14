@@ -395,7 +395,9 @@ fn catalog_edges(names: &BTreeSet<String>) -> BTreeSet<(String, String)> {
 }
 
 fn longest(names: &BTreeSet<String>, edges: &BTreeSet<(String, String)>) -> u32 {
-    let Some(ordered) = order(names.iter(), edges) else { return u32::MAX };
+    let Some(ordered) = order(names.iter(), edges) else {
+        return u32::MAX;
+    };
     let mut finish: BTreeMap<&str, u32> = BTreeMap::new();
     for name in &ordered {
         let start = edges

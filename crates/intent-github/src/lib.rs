@@ -21,7 +21,8 @@ mod state;
 
 pub use app_auth::InstallationToken;
 pub use client::{
-    DispatchedRun, GitHubClient, PullRequestFile, PullRequestFiles, RepositoryVariable, UserToken,
+    DispatchedRun, GitHubClient, PullRequestFile, PullRequestFiles, RepositoryVariable,
+    RunRepository, UserToken, WorkflowArtifact, WorkflowRun,
 };
 pub use config::{AppPrivateKey, GitHubAppConfig, Secret};
 pub use error::GitHubError;

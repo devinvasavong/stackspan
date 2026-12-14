@@ -48,6 +48,10 @@ pub fn router(state: AppState) -> Router {
             post(runs::dispatch),
         )
         .route(
+            "/repositories/{id}/runs/{run_id}/collect",
+            post(runs::collect),
+        )
+        .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),
         )
@@ -413,18 +417,88 @@ mod tests {
         use wiremock::{Mock, ResponseTemplate};
 
         let (github, app) = mock_github().await;
-        Mock::given(method("POST"))
-            .and(path("/repos/octo/app/actions/workflows/intent-ci.yml/dispatches"))
-            .and(wiremock::matchers::body_partial_json(json!({
-                "ref": "main",
-                "inputs": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "attempt": "1" }
-            })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "workflow_run_id": 501, "run_url": "u", "html_url": "https://github.com/octo/app/actions/runs/501"
-            })))
-            .expect(2)
-            .mount(&github)
-            .await;
+        // Each first-stage check gets its own workflow run; later ones share 503.
+        for (node, id, priority) in [
+            ("build", 501, 1),
+            ("dependency_scan", 502, 1),
+            ("", 503, 10),
+        ] {
+            let inputs = if node.is_empty() {
+                json!({ "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "attempt": "1" })
+            } else {
+                json!({ "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "attempt": "1", "node_id": node })
+            };
+            Mock::given(method("POST"))
+                .and(path(
+                    "/repos/octo/app/actions/workflows/intent-ci.yml/dispatches",
+                ))
+                .and(wiremock::matchers::body_partial_json(
+                    json!({ "ref": "main", "inputs": inputs }),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "workflow_run_id": id, "run_url": "u",
+                    "html_url": format!("https://github.com/octo/app/actions/runs/{id}")
+                })))
+                .with_priority(priority)
+                .mount(&github)
+                .await;
+        }
+        // GitHub's results: the build passes with its artifact; the scan is
+        // still running the first time it's read, then fails.
+        let workflow_run = |id: u64, status: &str, conclusion: Option<&str>| {
+            json!({
+                "id": id, "event": "workflow_dispatch", "path": ".github/workflows/intent-ci.yml",
+                "head_branch": "main", "head_sha": "c".repeat(40), "status": status,
+                "conclusion": conclusion, "run_attempt": 1,
+                "html_url": format!("https://github.com/octo/app/actions/runs/{id}"),
+                "repository": { "id": 7 }
+            })
+        };
+        for (id, body, priority, times) in [
+            (
+                501,
+                workflow_run(501, "completed", Some("success")),
+                5,
+                None,
+            ),
+            (502, workflow_run(502, "in_progress", None), 1, Some(1)),
+            (
+                502,
+                workflow_run(502, "completed", Some("failure")),
+                5,
+                None,
+            ),
+            (
+                503,
+                workflow_run(503, "completed", Some("success")),
+                5,
+                None,
+            ),
+        ] {
+            let mock = Mock::given(method("GET"))
+                .and(path(format!("/repos/octo/app/actions/runs/{id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .with_priority(priority);
+            let mock = match times {
+                Some(n) => mock.up_to_n_times(n),
+                None => mock,
+            };
+            mock.mount(&github).await;
+        }
+        for id in [501, 502, 503] {
+            let artifacts = if id == 501 {
+                json!([{ "id": 9, "name": "build-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "digest": "sha256:feed", "size_in_bytes": 100, "expired": false }])
+            } else {
+                json!([])
+            };
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/octo/app/actions/runs/{id}/artifacts")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "artifacts": artifacts })),
+                )
+                .mount(&github)
+                .await;
+        }
         // GitHub already shows the second commit, so the first run's files
         // can't be evidence for it; the second run's can.
         Mock::given(method("GET"))
@@ -609,7 +683,7 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(jobs, vec![("build", 501), ("dependency_scan", 501)]);
+        assert_eq!(jobs, vec![("build", 501), ("dependency_scan", 502)]);
         // Asking again starts nothing new: those nodes are already running.
         let again = post(&app, &format!("{uri}/dispatch"), &session, json!({})).await;
         assert_eq!(
@@ -619,6 +693,81 @@ mod tests {
                 .len(),
             2
         );
+
+        // Results (FR-08): a workflow_run delivery names the run; the result
+        // is read from GitHub. The build's success starts the next stage.
+        let finished = |id: u64| {
+            serde_json::to_vec(&json!({
+                "action": "completed",
+                "workflow_run": { "id": id, "conclusion": "success" },
+                "repository": { "id": 7, "full_name": "octo/app" },
+                "installation": { "id": 42 }
+            }))
+            .unwrap()
+        };
+        let wait_for = |check: fn(&serde_json::Value) -> bool| {
+            let (app, uri, session) = (app.clone(), uri.clone(), session.clone());
+            async move {
+                let mut run = serde_json::Value::Null;
+                for _ in 0..100 {
+                    run = json_body(get(app.clone(), &uri, Some(&session)).await).await["run"]
+                        .clone();
+                    if check(&run) {
+                        return run;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                panic!("run never settled: {run}");
+            }
+        };
+        let response = deliver("wr-2", "workflow_run", finished(501), None).await;
+        assert_eq!(json_body(response).await["status"], "collecting");
+        let next = wait_for(|run| run["jobs"].as_array().unwrap().len() > 2).await;
+        let status_of = |run: &serde_json::Value, node: &str| {
+            run["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["node_id"] == node)
+                .unwrap()["status"]
+                .clone()
+        };
+        assert_eq!(status_of(&next, "build"), "succeeded");
+        assert_eq!(
+            status_of(&next, "dependency_scan"),
+            "dispatched",
+            "still running on GitHub"
+        );
+        assert_eq!(status_of(&next, "unit_tests"), "dispatched");
+        let build = next["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["node_id"] == "build")
+            .unwrap();
+        assert_eq!(build["evidence"]["artifacts"][0]["digest"], "sha256:feed");
+        assert_eq!(build["evidence"]["workflow_sha"], "c".repeat(40));
+        // A delivery for a run Intent didn't start changes nothing.
+        let stranger = deliver("wr-4", "workflow_run", finished(999), None).await;
+        assert_eq!(json_body(stranger).await["status"], "ignored");
+        // The scan fails: nothing after it can run, so the run stops.
+        deliver("wr-6", "workflow_run", finished(502), None).await;
+        let done = wait_for(|run| run["status"] != "executing").await;
+        assert_eq!(done["status"], "checks_failed", "{done}");
+        assert_eq!(status_of(&done, "dependency_scan"), "failed");
+        assert_eq!(status_of(&done, "unit_tests"), "succeeded");
+        assert!(
+            !done["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|j| j["node_id"] == "deploy_preview"),
+            "the preview waits on the failed scan"
+        );
+        // Collecting again is a no-op once the run has settled.
+        let again = post(&app, &format!("{uri}/collect"), &session, json!({})).await;
+        assert_eq!(json_body(again).await["run"]["status"], "checks_failed");
+
         let id = runs[0]["id"].as_str().unwrap();
         let one = json_body(
             get(

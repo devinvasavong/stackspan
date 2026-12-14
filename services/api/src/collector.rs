@@ -1,0 +1,219 @@
+//! Result collection (PRD FR-08): reads each running job's workflow run from
+//! GitHub's API, judges it with `intent_core::results`, saves the outcome and
+//! its evidence, then starts whatever the results unblocked.
+//!
+//! Triggered by a `workflow_run` webhook (the delivery only says which run
+//! to look at: the result itself is always read from the API) or by the
+//! dashboard while a run executes.
+
+use intent_core::dispatch::{JobStatus, latest, ready};
+use intent_core::results::{
+    ArtifactRef, Evidence, ObservedRun, Outcome, Progress, judge, progress,
+};
+use intent_github::GitHubError;
+
+use crate::AppState;
+use crate::dispatcher::{dispatch_ready, now};
+use crate::store::{RunState, StoreError, StoredRun, Transition};
+
+const COLLECTABLE: &[RunState] = &[RunState::Executing];
+
+/// One job's finished result, to apply to the stored run.
+#[derive(Clone)]
+struct Finished {
+    node_id: String,
+    attempt: u32,
+    status: JobStatus,
+    evidence: Option<Evidence>,
+    note: Option<String>,
+}
+
+/// Collects results for one run. `installation_id` overrides the run's own.
+/// Returns the run as stored afterwards; `None` when there's no such run.
+pub async fn collect(
+    state: &AppState,
+    repository_id: u64,
+    run_id: &str,
+    installation_id: Option<u64>,
+) -> Result<Option<StoredRun>, StoreError> {
+    let Some(run) = state.store.run(repository_id, run_id).await? else {
+        return Ok(None);
+    };
+    if run.status != RunState::Executing {
+        return Ok(Some(run));
+    }
+    let (finished, problem) =
+        read_results(state, &run, installation_id.unwrap_or(run.installation_id)).await;
+
+    let saved = state
+        .store
+        .transition(repository_id, run_id, COLLECTABLE, &move |run| {
+            for result in &finished {
+                if let Some(job) = run.jobs.iter_mut().find(|j| {
+                    j.node_id == result.node_id
+                        && j.attempt == result.attempt
+                        && j.status == JobStatus::Dispatched
+                }) {
+                    job.status = result.status;
+                    job.evidence = result.evidence.clone();
+                    job.error = result.note.clone();
+                }
+            }
+            run.collect_error = problem.clone();
+            settle(run);
+        })
+        .await?;
+    let run = match saved {
+        Transition::Missing => return Ok(None),
+        Transition::Changed(run) | Transition::Unchanged(run) => run,
+    };
+    // Results may have unblocked later checks.
+    let unblocked = run.status == RunState::Executing
+        && run
+            .plan
+            .as_ref()
+            .is_some_and(|plan| !ready(plan, &run.jobs).is_empty());
+    if unblocked {
+        return dispatch_ready(state, repository_id, run_id, installation_id).await;
+    }
+    Ok(Some(run))
+}
+
+/// Moves an executing run to its final state once nothing more can run.
+pub fn settle(run: &mut StoredRun) {
+    if run.status != RunState::Executing {
+        return;
+    }
+    let Some(plan) = &run.plan else { return };
+    run.status = match progress(plan, &run.jobs) {
+        Progress::Running => RunState::Executing,
+        Progress::Passed => RunState::ChecksPassed,
+        Progress::Stopped => RunState::ChecksFailed,
+    };
+}
+
+/// Results for every running job that GitHub has finished, and why reading
+/// stopped short, if it did.
+async fn read_results(
+    state: &AppState,
+    run: &StoredRun,
+    installation_id: u64,
+) -> (Vec<Finished>, Option<String>) {
+    let running: Vec<_> = latest(&run.jobs)
+        .into_values()
+        .filter(|j| j.status == JobStatus::Dispatched)
+        .cloned()
+        .collect();
+    let mut finished = Vec::new();
+    if running.is_empty() {
+        return (finished, None);
+    }
+    let Some(github) = &state.github else {
+        return (finished, Some("GitHub isn't configured on the API.".into()));
+    };
+    let token = match github
+        .client
+        .actions_token(&github.config, installation_id, run.repository_id)
+        .await
+    {
+        Ok(token) => token,
+        Err(err) => return (finished, Some(explain(&err))),
+    };
+
+    let mut problem = None;
+    for job in running {
+        let Some(workflow_run_id) = job.workflow_run_id else {
+            finished.push(Finished {
+                node_id: job.node_id.clone(),
+                attempt: job.attempt,
+                status: JobStatus::Inconclusive,
+                evidence: None,
+                note: Some("GitHub didn't say which workflow run it started, so no result can be matched to this check.".into()),
+            });
+            continue;
+        };
+        let observed = match github
+            .client
+            .workflow_run(&token, &run.repository, workflow_run_id)
+            .await
+        {
+            Ok(found) => ObservedRun {
+                id: found.id,
+                repository_id: found.repository.id,
+                event: found.event,
+                path: found.path,
+                head_branch: found.head_branch,
+                head_sha: found.head_sha,
+                status: found.status.unwrap_or_default(),
+                conclusion: found.conclusion,
+                run_attempt: found.run_attempt,
+                html_url: found.html_url,
+            },
+            Err(err) => {
+                problem = Some(explain(&err));
+                continue;
+            }
+        };
+        let artifacts = if observed.status == "completed" {
+            match github
+                .client
+                .workflow_run_artifacts(&token, &run.repository, workflow_run_id)
+                .await
+            {
+                Ok(found) => found
+                    .into_iter()
+                    .map(|a| ArtifactRef {
+                        id: a.id,
+                        name: a.name,
+                        digest: a.digest,
+                        size_in_bytes: a.size_in_bytes,
+                        expired: a.expired,
+                    })
+                    .collect(),
+                Err(err) => {
+                    problem = Some(explain(&err));
+                    continue;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        if let Outcome::Finished {
+            status,
+            evidence,
+            note,
+        } = judge(
+            &job,
+            run.repository_id,
+            &run.base_ref,
+            &run.head_sha,
+            &observed,
+            &artifacts,
+            now(),
+        ) {
+            finished.push(Finished {
+                node_id: job.node_id.clone(),
+                attempt: job.attempt,
+                status,
+                evidence: Some(evidence),
+                note,
+            });
+        }
+    }
+    (finished, problem)
+}
+
+fn explain(err: &GitHubError) -> String {
+    match err {
+        GitHubError::Api { status: 403 | 422, endpoint } if endpoint.contains("access_tokens") => {
+            "The GitHub App can't read workflow runs. In the app's settings, set Actions to Read and write, then accept the new permission on the installation.".into()
+        }
+        GitHubError::Api { status: 404, .. } => {
+            "GitHub no longer has one of this run's workflow runs. It may have been deleted.".into()
+        }
+        other => {
+            eprintln!("collect: {other}");
+            "GitHub couldn't be reached to read results. Intent tries again on the next update.".into()
+        }
+    }
+}

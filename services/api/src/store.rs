@@ -235,6 +235,11 @@ pub enum RunState {
     Executing,
     /// No job could be started; `dispatch_error` says why. Can be retried.
     DispatchFailed,
+    /// Every planned check succeeded, by GitHub's own results (FR-08). Not
+    /// yet release-ready: policy evaluation and approval come after.
+    ChecksPassed,
+    /// Nothing more can run, and some check failed or didn't count.
+    ChecksFailed,
     /// A newer commit on the same pull request replaced this one.
     Superseded,
 }
@@ -273,6 +278,14 @@ pub struct StoredRun {
     pub jobs: Vec<Job>,
     #[serde(default)]
     pub dispatch_error: Option<String>,
+    /// Why the latest attempt to read results from GitHub didn't work.
+    #[serde(default)]
+    pub collect_error: Option<String>,
+    /// Bumped by every `transition`, which saves only if nobody else saved
+    /// in between: a run can return to the same status (executing →
+    /// dispatching → executing), so the status alone can't detect that.
+    #[serde(default)]
+    pub version: u64,
 }
 
 impl StoredRun {
@@ -297,6 +310,8 @@ impl StoredRun {
             base_ref: event.default_branch.clone(),
             jobs: Vec::new(),
             dispatch_error: None,
+            collect_error: None,
+            version: 0,
         }
     }
 }
@@ -431,6 +446,7 @@ impl Store {
                     return Ok(Transition::Unchanged(run.clone()));
                 }
                 change(run);
+                run.version += 1;
                 Ok(Transition::Changed(run.clone()))
             }
             Self::DynamoDb(store) => store.transition(repository_id, run_id, from, change).await,
@@ -1078,22 +1094,39 @@ impl DynamoStore {
             .item(
                 "run_status",
                 AttributeValue::S(status_name(run.status).into()),
-            );
-        put = match expect {
-            Expect::New => put.condition_expression("attribute_not_exists(pk)"),
-            Expect::Status(statuses) => {
-                let mut expression = Vec::new();
-                for (i, status) in statuses.iter().enumerate() {
-                    expression.push(format!("run_status = :s{i}"));
-                    put = put.expression_attribute_values(
-                        format!(":s{i}"),
-                        AttributeValue::S(status_name(*status).into()),
-                    );
-                }
-                put.condition_expression(expression.join(" OR "))
-            }
-            Expect::Any => put,
+            )
+            .item("run_version", AttributeValue::N(run.version.to_string()));
+        let statuses = match expect {
+            Expect::Status(statuses) | Expect::Version(statuses, _) => statuses,
+            Expect::New | Expect::Any => &[],
         };
+        let mut expression = Vec::new();
+        for (i, status) in statuses.iter().enumerate() {
+            expression.push(format!("run_status = :s{i}"));
+            put = put.expression_attribute_values(
+                format!(":s{i}"),
+                AttributeValue::S(status_name(*status).into()),
+            );
+        }
+        let statuses = format!("({})", expression.join(" OR "));
+        let condition = match expect {
+            Expect::New => Some("attribute_not_exists(pk)".to_string()),
+            Expect::Status(_) => Some(statuses),
+            Expect::Version(_, version) => {
+                // Runs saved before versions existed have no attribute: version 0.
+                let version_check = if version == 0 {
+                    "(attribute_not_exists(run_version) OR run_version = :v)"
+                } else {
+                    "run_version = :v"
+                };
+                put = put.expression_attribute_values(":v", AttributeValue::N(version.to_string()));
+                Some(format!("{statuses} AND {version_check}"))
+            }
+            Expect::Any => None,
+        };
+        if let Some(condition) = condition {
+            put = put.condition_expression(condition);
+        }
         match put.send().await {
             Ok(_) => Ok(true),
             Err(err)
@@ -1135,21 +1168,29 @@ impl DynamoStore {
         from: &'static [RunState],
         change: &(dyn Fn(&mut StoredRun) + Send + Sync),
     ) -> Result<Transition, StoreError> {
-        let Some(mut run) = self.run(repository_id, run_id).await? else {
-            return Ok(Transition::Missing);
-        };
-        if !from.contains(&run.status) {
-            return Ok(Transition::Unchanged(run));
+        // Someone else saving between the read and the write means reading
+        // again and reapplying the change, a few times at most.
+        for _ in 0..5 {
+            let Some(mut run) = self.run(repository_id, run_id).await? else {
+                return Ok(Transition::Missing);
+            };
+            if !from.contains(&run.status) {
+                return Ok(Transition::Unchanged(run));
+            }
+            let read_at = run.version;
+            change(&mut run);
+            run.version = read_at + 1;
+            if self
+                .put_run_if(&run, Expect::Version(from, read_at))
+                .await?
+            {
+                return Ok(Transition::Changed(run));
+            }
         }
-        change(&mut run);
-        if self.put_run_if(&run, Expect::Status(from)).await? {
-            Ok(Transition::Changed(run))
-        } else {
-            Ok(match self.run(repository_id, run_id).await? {
-                Some(run) => Transition::Unchanged(run),
-                None => Transition::Missing,
-            })
-        }
+        Ok(match self.run(repository_id, run_id).await? {
+            Some(run) => Transition::Unchanged(run),
+            None => Transition::Missing,
+        })
     }
 
     async fn finish_plan(
@@ -1284,6 +1325,8 @@ const PLANNABLE: &[RunState] = &[RunState::Analyzed];
 enum Expect {
     New,
     Status(&'static [RunState]),
+    /// One of these statuses, and still at this version.
+    Version(&'static [RunState], u64),
     Any,
 }
 
@@ -1300,6 +1343,8 @@ fn status_name(status: RunState) -> &'static str {
         RunState::Dispatching => "dispatching",
         RunState::Executing => "executing",
         RunState::DispatchFailed => "dispatch_failed",
+        RunState::ChecksPassed => "checks_passed",
+        RunState::ChecksFailed => "checks_failed",
     }
 }
 
@@ -1498,6 +1543,41 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((refused.status, refused.plan), (RunState::Superseded, None));
+        // Concurrent transitions each land: a save that raced another one
+        // reads again and reapplies its change instead of overwriting.
+        let before = store.run(repo, &second_head.run_id).await.unwrap().unwrap();
+        let mark = |marker: &'static str| {
+            let id = second_head.run_id.clone();
+            async move {
+                store
+                    .transition(repo, &id, &[RunState::Planned], &move |run| {
+                        run.title.push_str(marker);
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        tokio::join!(mark("+a"), mark("+b"), mark("+c"));
+        let after = store.run(repo, &second_head.run_id).await.unwrap().unwrap();
+        for marker in ["+a", "+b", "+c"] {
+            assert!(
+                after.title.contains(marker),
+                "{marker} lost: {}",
+                after.title
+            );
+        }
+        assert_eq!(after.version, before.version + 3);
+        // A status outside `from` refuses the change.
+        assert!(matches!(
+            store
+                .transition(repo, &second_head.run_id, &[RunState::Executing], &|run| {
+                    run.title.clear();
+                })
+                .await
+                .unwrap(),
+            Transition::Unchanged(_)
+        ));
+
         let last = store.last_event(repo).await.unwrap().unwrap();
         assert_eq!(
             (last.event.head_sha, last.superseded, last.run_id),
