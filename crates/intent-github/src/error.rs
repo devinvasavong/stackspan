@@ -1,0 +1,26 @@
+use thiserror::Error;
+
+/// Everything that can go wrong while talking to GitHub.
+///
+/// Messages never include tokens or secrets, so they are safe to log.
+#[derive(Debug, Error)]
+pub enum GitHubError {
+    #[error("missing configuration: {0}")]
+    MissingConfig(&'static str),
+
+    /// GitHub returns OAuth errors with a 200 status and an `error` field.
+    #[error("GitHub rejected the authorization code ({0})")]
+    OAuth(String),
+
+    #[error("installation {0} is not accessible to this GitHub user")]
+    InstallationNotAccessible(u64),
+
+    #[error("GitHub returned {status} for {endpoint}")]
+    Api { status: u16, endpoint: String },
+
+    #[error("could not reach GitHub")]
+    Transport(#[from] reqwest::Error),
+
+    #[error("could not generate a random state token")]
+    Random(#[from] getrandom::Error),
+}

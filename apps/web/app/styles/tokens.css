@@ -1,0 +1,206 @@
+/* Monospace fallbacks matched to DM Mono (advance 0.600em, ascent 0.992em, descent 0.310em)
+   so ids and numbers keep their width when DM Mono swaps in. */
+@font-face { font-family: "DM Mono Fallback Menlo"; src: local("Menlo"); size-adjust: 99.67%; ascent-override: 99.53%; descent-override: 31.10%; line-gap-override: 0%; }
+@font-face { font-family: "DM Mono Fallback Courier New"; src: local("Courier New"); size-adjust: 100.00%; ascent-override: 99.20%; descent-override: 31.00%; line-gap-override: 0%; }
+@font-face { font-family: "DM Mono Fallback Consolas"; src: local("Consolas"); size-adjust: 109.13%; ascent-override: 90.90%; descent-override: 28.41%; line-gap-override: 0%; }
+
+/*
+ * Color, type and space tokens.
+ *
+ * Primitives (--gray-*, --ink-*, --blue-*, --lava-*, …) name values and are only
+ * referenced here. Components use the semantic --color-* tokens.
+ *
+ * Modeled on the Databricks product UI rather than its marketing palette:
+ * cool neutral grays, a frame (sidebar and top bar) around an inset content
+ * panel, blue for interactive elements, and Lava 600 (#FF3621) only as a brand
+ * pop (logo, agent-added plan nodes). Dark mode is near-neutral charcoal, not navy.
+ *
+ * Theme switching uses one mechanism: [data-theme] on <html>, set before first
+ * paint by the script in lib/theme.ts (System follows prefers-color-scheme).
+ *
+ * Contrast measured on every background each token is used on, both themes:
+ * text ≥ 4.5:1; status fills, control borders and focus ring ≥ 3:1.
+ */
+
+:root {
+  /* Light neutrals */
+  --gray-0: #ffffff;
+  --gray-25: #f7f9fa;
+  --gray-50: #f5f7f9;  /* Frame */
+  --gray-100: #eef1f4;
+  --gray-150: #e8edf2;
+  --gray-200: #e2e6ea;
+  --gray-300: #cbd2d9;
+  --gray-500: #7c8893;
+  --gray-600: #566776;
+  --gray-700: #3b4a55;
+  --gray-950: #11171c;
+
+  /* Dark neutrals */
+  --ink-950: #11171c;  /* Panel */
+  --ink-900: #182024;
+  --ink-850: #1f272b;  /* Frame */
+  --ink-800: #232c31;
+  --ink-750: #2a3439;
+  --ink-700: #333e44;
+  --ink-500: #66757e;
+  --ink-400: #93a0a9;
+  --ink-200: #bcc5cc;
+  --ink-50: #e8ecef;
+
+  /* Blue (interactive) */
+  --blue-50: #e6f0fa;
+  --blue-300: #8ec5f7;
+  --blue-400: #6cb4f5;
+  --blue-600: #2272b4;
+  --blue-700: #1b5f99;
+  --blue-800: #0e538b;
+  --blue-900: #1b3550;
+
+  /* Lava (brand) */
+  --lava-50: #fff1ee;
+  --lava-300: #ff8a73;
+  --lava-500: #ff5f46;
+  --lava-600: #ff3621;
+  --lava-700: #c72410;
+  --lava-950: #2b1a18;
+
+  /* Status */
+  --green-300: #4ad69a;
+  --green-400: #2fcb8b;
+  --green-600: #0a8a5a;
+  --green-700: #0b7048;
+  --amber-50: #fff6e0;
+  --amber-300: #ffc65c;
+  --amber-400: #ffb938;
+  --amber-600: #b87400;
+  --amber-800: #8a5300;
+  --amber-950: #2a2207;
+  --red-50: #fdebf0;
+  --red-300: #ff7a9a;
+  --red-400: #ff5c86;
+  --red-600: #c8174e;
+  --red-700: #b3133f;
+  --red-950: #2e1220;
+
+  /* Semantic: light (default) */
+  color-scheme: light;
+  --color-bg-chrome: var(--gray-50);
+  --color-bg-panel: var(--gray-0);
+  --color-bg-surface: var(--gray-0);
+  --color-bg-subtle: var(--gray-25);
+  --color-bg-hover: var(--gray-100);
+  --color-bg-active: var(--gray-150);
+  --color-border: var(--gray-200);
+  --color-border-strong: var(--gray-300);
+  --color-border-control: var(--gray-500);
+
+  --color-text: var(--gray-950);
+  --color-text-secondary: var(--gray-700);
+  --color-text-muted: var(--gray-600);
+  --color-link: var(--blue-600);
+
+  --color-nav-selected-bg: var(--blue-50);
+  --color-nav-selected-text: var(--blue-700);
+
+  --color-action-bg: var(--blue-600);
+  --color-action-bg-hover: var(--blue-800);
+  --color-action-text: var(--gray-0);
+
+  --color-accent: var(--lava-600);
+  --color-accent-text: var(--lava-700);
+  --color-accent-bg: var(--lava-50);
+  --color-on-accent: var(--gray-0);
+
+  --color-success: var(--green-600);
+  --color-success-text: var(--green-700);
+  --color-progress: var(--amber-600);
+  --color-progress-text: var(--amber-800);
+  --color-progress-bg: var(--amber-50);
+  --color-danger: var(--red-600);
+  --color-danger-text: var(--red-700);
+  --color-danger-bg: var(--red-50);
+  --color-on-status: var(--gray-0);
+
+  --color-focus: var(--blue-600);
+  --color-chart-line: var(--blue-600);
+  --color-chart-fill: var(--blue-50);
+  --color-scrim: rgb(17 23 28 / 0.32);
+  --shadow-overlay: 0 8px 32px rgb(17 23 28 / 0.16);
+
+  /* Type */
+  --font-body: var(--font-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-code: var(--font-mono), "DM Mono Fallback Menlo", "DM Mono Fallback Courier New", "DM Mono Fallback Consolas", monospace;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --leading-xs: 16px;
+  --leading-sm: 20px;
+  --leading-md: 24px;
+  --leading-xl: 32px;
+
+  /* Space, radius, layout */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-full: 999px;
+  --sidebar-width: 240px;
+  --topbar-height: 56px;
+  --frame-gap: 8px;
+  --content-max: 1200px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg-chrome: var(--ink-850);
+  --color-bg-panel: var(--ink-950);
+  --color-bg-surface: var(--ink-950);
+  --color-bg-subtle: var(--ink-900);
+  --color-bg-hover: var(--ink-800);
+  --color-bg-active: var(--ink-750);
+  --color-border: var(--ink-750);
+  --color-border-strong: var(--ink-700);
+  --color-border-control: var(--ink-500);
+
+  --color-text: var(--ink-50);
+  --color-text-secondary: var(--ink-200);
+  --color-text-muted: var(--ink-400);
+  --color-link: var(--blue-400);
+
+  --color-nav-selected-bg: var(--blue-900);
+  --color-nav-selected-text: var(--blue-300);
+
+  --color-action-bg: var(--blue-600);
+  --color-action-bg-hover: var(--blue-700);
+  --color-action-text: var(--gray-0);
+
+  --color-accent: var(--lava-500);
+  --color-accent-text: var(--lava-300);
+  --color-accent-bg: var(--lava-950);
+  --color-on-accent: var(--gray-0);
+
+  --color-success: var(--green-400);
+  --color-success-text: var(--green-300);
+  --color-progress: var(--amber-400);
+  --color-progress-text: var(--amber-300);
+  --color-progress-bg: var(--amber-950);
+  --color-danger: var(--red-400);
+  --color-danger-text: var(--red-300);
+  --color-danger-bg: var(--red-950);
+  --color-on-status: var(--ink-950);
+
+  --color-focus: var(--blue-400);
+  --color-chart-line: var(--blue-400);
+  --color-chart-fill: var(--ink-750);
+  --color-scrim: rgb(0 0 0 / 0.5);
+  --shadow-overlay: 0 8px 32px rgb(0 0 0 / 0.4);
+}

@@ -1,0 +1,18 @@
+version: 1
+applications:
+  - appRoot: apps/web
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            - npx --yes pnpm@10.32.1 install --frozen-lockfile
+        build:
+          commands:
+            - npx --yes pnpm@10.32.1 run build
+      artifacts:
+        baseDirectory: .next
+        files:
+          - "**/*"
+      cache:
+        paths:
+          - node_modules/**/*

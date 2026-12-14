@@ -1,0 +1,17 @@
+services:
+  aws-emulator:
+    build:
+      context: ../..
+      dockerfile: infra/local/aws-emulator.Dockerfile
+      args:
+        PACKAGE_ARCH: ${AWS_EMULATOR_ARCH:-aarch64}
+    environment:
+      HOME: ${HOME:?Set HOME before running Docker Compose}
+      EMULATOR_TELEMETRY: "off"
+    ports:
+      - "127.0.0.1:9297:9297"
+    volumes:
+      - "${HOME}/.aws/emulator:${HOME}/.aws/emulator"
+    command: ["-p", "9297"]
+    mem_limit: 2g
+    memswap_limit: 2g

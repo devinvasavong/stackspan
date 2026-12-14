@@ -1,0 +1,69 @@
+use std::fmt;
+
+use crate::GitHubError;
+
+/// A string that must never be printed. `{:?}` shows `[redacted]`, so a stray
+/// `dbg!` or error log can't leak it.
+#[derive(Clone)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Call this only at the point where the value is sent to GitHub.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+/// Settings from the GitHub App's settings page.
+#[derive(Debug, Clone)]
+pub struct GitHubAppConfig {
+    /// The app's URL name: `github.com/apps/<slug>`.
+    pub app_slug: String,
+    pub client_id: String,
+    pub client_secret: Secret,
+}
+
+impl GitHubAppConfig {
+    /// Reads `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+    pub fn from_env() -> Result<Self, GitHubError> {
+        Ok(Self {
+            app_slug: required("GITHUB_APP_SLUG")?,
+            client_id: required("GITHUB_CLIENT_ID")?,
+            client_secret: Secret::new(required("GITHUB_CLIENT_SECRET")?),
+        })
+    }
+}
+
+fn required(name: &'static str) -> Result<String, GitHubError> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(GitHubError::MissingConfig(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_hides_secrets() {
+        let config = GitHubAppConfig {
+            app_slug: "intent-dev".into(),
+            client_id: "Iv1.abc".into(),
+            client_secret: Secret::new("super-secret-value"),
+        };
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("super-secret-value"));
+        assert!(printed.contains("[redacted]"));
+    }
+}

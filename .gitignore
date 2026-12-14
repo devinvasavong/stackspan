@@ -1,0 +1,22 @@
+# Rust
+/target/
+
+# Node.js
+node_modules/
+.next/
+out/
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+terraform.tfvars
+*.auto.tfvars
+
+# Local environment
+.env
+.env.*
+!.env.example
+.DS_Store
