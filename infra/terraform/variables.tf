@@ -42,3 +42,49 @@ variable "bedrock_model_id" {
   type        = string
   default     = ""
 }
+
+variable "preview_repository" {
+  description = "GitHub repository (owner/name) whose Intent preview workflow may deploy previews, e.g. devinvasavong/stackspan-sandbox. Leave empty to skip the preview role."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.preview_repository == "" || can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.preview_repository))
+    error_message = "preview_repository must look like owner/name."
+  }
+}
+
+variable "preview_default_branch" {
+  description = "The preview repository's default branch: Intent dispatches workflows there, so only runs on it may assume the preview role."
+  type        = string
+  default     = "main"
+}
+
+variable "preview_amplify_app_id" {
+  description = "Amplify app the previews deploy to: a separate app connected to preview_repository, never the dashboard's own app."
+  type        = string
+  default     = ""
+}
+
+variable "preview_branch" {
+  description = "Amplify branch the previews deploy to (Intent's preview target branch)."
+  type        = string
+  default     = "intent-preview"
+}
+
+variable "create_github_oidc_provider" {
+  description = "Create the account's GitHub Actions OIDC provider. Set false if the account already has one (there can be only one per URL)."
+  type        = bool
+  default     = true
+}
+
+variable "preview_oidc_subject_prefix" {
+  description = "The `sub` prefix GitHub puts in the preview repository's OIDC tokens. Repositories using immutable subjects include owner and repository IDs, e.g. repo:owner@123/name@456: read it with `gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix`. Empty means the classic repo:<owner>/<name>."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.preview_oidc_subject_prefix == "" || startswith(var.preview_oidc_subject_prefix, "repo:")
+    error_message = "preview_oidc_subject_prefix starts with repo:, as GitHub reports it."
+  }
+}

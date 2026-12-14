@@ -17,8 +17,5 @@ export const routes = {
   settings: "/settings",
 } as const;
 
-/** The Rust API (services/api). Locally it runs on :8787; deployed, Terraform sets the base URL. */
-const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8787/";
-
-/** Absolute URL of an API route, e.g. apiUrl("github/install"). */
-export const apiUrl = (path: string) => new URL(path, apiBase.endsWith("/") ? apiBase : `${apiBase}/`).toString();
+/** Path of an API route, e.g. apiUrl("github/install"). The API is proxied at /api (see next.config.ts). */
+export const apiUrl = (path: string) => `/api/${path.replace(/^\/+/, "")}`;

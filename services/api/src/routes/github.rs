@@ -186,13 +186,13 @@ pub async fn recheck_templates(State(state): State<AppState>, headers: HeaderMap
     Json(json!({ "repository": session.repository, "templates": templates })).into_response()
 }
 
-/// `Path=/github` keeps the cookie off every other route. `SameSite=Lax` still
-/// sends it on the top-level redirect back from github.com.
+/// `Path=/`, because the browser may reach the API under a prefix (the
+/// dashboard proxies it at `/api`), so the path it sees isn't `/github`. The
+/// cookie lives minutes and is HttpOnly. `SameSite=Lax` still sends it on
+/// the top-level redirect back from github.com.
 fn state_cookie(value: &str, max_age: u32, secure: bool) -> String {
     let secure = if secure { "; Secure" } else { "" };
-    format!(
-        "{STATE_COOKIE}={value}; Max-Age={max_age}; Path=/github; HttpOnly; SameSite=Lax{secure}"
-    )
+    format!("{STATE_COOKIE}={value}; Max-Age={max_age}; Path=/; HttpOnly; SameSite=Lax{secure}")
 }
 
 /// Finds one cookie in the `Cookie` request header(s).

@@ -49,7 +49,7 @@ Open <http://localhost:3000>. The dashboard overview uses sample data; run the A
 The API installs a GitHub App on one repository and verifies the install. You need your own GitHub App for development:
 
 1. On GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**.
-2. Set **Homepage URL** to `http://localhost:3000` and **Callback URL** to `http://localhost:8787/github/setup`.
+2. Set **Homepage URL** to `http://localhost:3000` and **Callback URL** to `http://localhost:3000/api/github/setup`. The dashboard proxies the API at `/api` (`apps/web/next.config.ts`, target `INTENT_API_URL`, default `http://localhost:8787`), so the session cookie belongs to the dashboard's own site.
 3. Turn on **Request user authorization (OAuth) during installation**. GitHub then sends the user back to the callback with a code after they install.
 4. Under **Webhook**, clear **Active** for now; webhooks come in a later step.
 5. Under **Repository permissions**, set **Contents** and **Variables** to *Read-only*. **Metadata** is read-only by default. Variables lets Intent check the preview workflow's settings in step 4; it never writes them. Add Actions and Checks permissions when dispatch is built.
@@ -151,9 +151,11 @@ References: [AWS announcement](https://aws.amazon.com/blogs/aws/aws-builds-new-p
    ```
 
    The function reads the secret when an instance starts (`INTENT_SECRETS_ARN`), and only those four names; anything else in the secret is ignored. If the secret can't be read, the function fails to start rather than running half-configured. After changing the secret, apply again with a rebuilt function so new instances start.
-6. In the GitHub App's settings, set the webhook URL to the `github_webhook_url` output, and the callback and setup URLs to the deployed API.
+6. In the GitHub App's settings, set the webhook URL to the `github_webhook_url` output (GitHub posts to API Gateway directly), and the callback and setup URLs to `<dashboard origin>/api/github/setup`. The browser only ever talks to the dashboard's origin: its `/api` routes proxy to the API (`INTENT_API_URL`, which Terraform sets on the Amplify app). A dashboard running locally against the deployed API works the same way: start it with `INTENT_API_URL=<api_base_url output>`.
 
-The default Lambda artifact path is `target/lambda/intent-api/bootstrap.zip`. Override it with `-var lambda_zip_path=...` if your build output differs. `web_origin` must be the exact dashboard origin: the API's CORS allows only it, with credentials, because the dashboard sends the session cookie.
+7. Previews deploy to their own Amplify app, never the dashboard's. In the Amplify console, create an app from the connected repository (for example `stackspan-sandbox`), add the preview branch (`intent-preview`) and turn off its automatic builds: Intent starts each deployment. Then apply with `-var preview_repository=<owner/name> -var preview_amplify_app_id=<that app id>`. If the repository uses GitHub's immutable OIDC subjects (`gh api repos/<owner>/<name>/actions/oidc/customization/sub` shows `use_immutable_subject: true`), also pass `-var preview_oidc_subject_prefix=<its sub_claim_prefix>`; otherwise AWS answers *Not authorized to perform sts:AssumeRoleWithWebIdentity*. Terraform creates the account's GitHub Actions OIDC provider (`-var create_github_oidc_provider=false` if the account has one) and an `intent-preview` role that only that repository's workflows on its default branch can assume, allowed to start and read jobs on that one Amplify branch. Put the `preview_role_arn` output and the new app id in Intent's preview target, and set the repository variables it lists.
+
+The default Lambda artifact path is `target/lambda/intent-api/bootstrap.zip`. Override it with `-var lambda_zip_path=...` if your build output differs. `web_origin` must be the exact dashboard origin, with its scheme (`http://localhost:3000` or `https://main.<amplify_default_domain>`): the API sends the browser back there after GitHub, and CORS allows only it.
 
 Planning, dispatch and result collection run in the background after a webhook is answered. On Lambda the instance can freeze once the response is sent, so that work can stop partway; moving it to a queue-driven worker is still to do. Until then the run page's polling and the **Dispatch** button recover a stalled run.
 

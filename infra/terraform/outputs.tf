@@ -32,3 +32,8 @@ output "github_webhook_url" {
   description = "Set this as the GitHub App's webhook URL."
   value       = "${aws_apigatewayv2_stage.default.invoke_url}webhooks/github"
 }
+
+output "preview_role_arn" {
+  description = "Set as the preview repository's INTENT_PREVIEW_ROLE_ARN variable (and in Intent's preview target)."
+  value       = local.preview_enabled ? aws_iam_role.preview[0].arn : null
+}

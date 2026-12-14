@@ -65,7 +65,9 @@ data "aws_caller_identity" "current" {}
 # empty secret: the values are put with the AWS CLI (see the README), so they
 # never appear in Terraform state or variables.
 resource "aws_secretsmanager_secret" "api" {
-  name                    = "${var.name_prefix}/api"
+  # A prefix, not a fixed name: a deleted secret keeps its name for the
+  # recovery window, and a fixed name would block the next apply.
+  name_prefix             = "${var.name_prefix}/api-"
   description             = "Intent API secrets: GitHub App client secret and private key, webhook secret, session secret."
   recovery_window_in_days = 7
 }
@@ -226,7 +228,9 @@ resource "aws_amplify_app" "web" {
   build_spec               = file("${path.module}/amplify.yml")
 
   environment_variables = {
-    NEXT_PUBLIC_API_BASE_URL = aws_apigatewayv2_stage.default.invoke_url
-    NEXT_TELEMETRY_DISABLED  = "1"
+    # The dashboard proxies the API at /api (apps/web/next.config.ts), so
+    # the session cookie stays on the dashboard's own site.
+    INTENT_API_URL          = aws_apigatewayv2_stage.default.invoke_url
+    NEXT_TELEMETRY_DISABLED = "1"
   }
 }

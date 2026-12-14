@@ -16,6 +16,13 @@ if [[ -z "$secret_arn" ]]; then
   echo "usage: $0 <api_secret_arn>" >&2
   exit 2
 fi
+# The CLI's default region may not be the one Terraform used: take it from the
+# ARN (arn:aws:secretsmanager:<region>:<account>:secret:<name>).
+region="$(cut -d: -f4 <<<"$secret_arn")"
+if [[ "$secret_arn" != arn:aws*:secretsmanager:* || -z "$region" ]]; then
+  echo "not a Secrets Manager ARN: $secret_arn" >&2
+  exit 2
+fi
 for tool in aws jq; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
 done
@@ -61,6 +68,7 @@ CLIENT_SECRET="$client_secret" WEBHOOK_SECRET="$webhook_secret" SESSION_SECRET_V
     SESSION_SECRET: env.SESSION_SECRET_VALUE
   }' |
   aws secretsmanager put-secret-value \
+    --region "$region" \
     --secret-id "$secret_arn" \
     --secret-string file:///dev/stdin \
     --query VersionId --output text >/dev/null
