@@ -1,4 +1,4 @@
-//! GitHub App integration for Intent (PRD §6.1, FR-01).
+//! GitHub App integration for Stackspan (PRD §6.1, FR-01).
 //!
 //! This crate only talks to GitHub. It knows nothing about HTTP servers,
 //! cookies or AWS, so it can be tested on its own and reused by any service.
@@ -9,7 +9,7 @@
 //! 3. GitHub redirects back with a [`SetupCallback`].
 //! 4. [`verify_installation`] proves the signed-in GitHub user can access that
 //!    installation and lists its repositories.
-//! 5. [`RepositoryScope::from_repositories`] checks Intent got exactly one repository.
+//! 5. [`RepositoryScope::from_repositories`] checks Stackspan got exactly one repository.
 
 mod app_auth;
 mod client;
@@ -21,7 +21,7 @@ mod state;
 
 pub use app_auth::InstallationToken;
 pub use client::{
-    DispatchedRun, GitHubClient, PullRequestFile, PullRequestFiles, RepositoryVariable,
+    DispatchedRun, GitHubClient, ListedRun, PullRequestFile, PullRequestFiles, RepositoryVariable,
     RunRepository, UserToken, WorkflowArtifact, WorkflowRun,
 };
 pub use config::{AppPrivateKey, GitHubAppConfig, Secret};

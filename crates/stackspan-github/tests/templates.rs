@@ -1,14 +1,14 @@
 //! Step 2 against a mock GitHub: the app token request and file checks.
 
-use intent_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, Secret};
 use serde_json::json;
+use stackspan_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, Secret};
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, header_regex, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config() -> GitHubAppConfig {
     GitHubAppConfig {
-        app_slug: "intent-dev".into(),
+        app_slug: "stackspan-dev".into(),
         client_id: "Iv1.test".into(),
         client_secret: Secret::new("test-secret"),
         private_key: AppPrivateKey::from_pem(include_bytes!("fixtures/test-app-key.pem")).unwrap(),
@@ -60,13 +60,13 @@ async fn checks_files_on_the_default_branch() {
     mock_installation_token(&server).await;
     Mock::given(method("GET"))
         .and(path(
-            "/repos/octo/storefront/contents/.github/workflows/intent-ci.yml",
+            "/repos/octo/storefront/contents/.github/workflows/stackspan-ci.yml",
         ))
         .and(query_param("ref", "main"))
         .and(header("authorization", "Bearer installation-token"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(
-                json!({ "type": "file", "path": ".github/workflows/intent-ci.yml" }),
+                json!({ "type": "file", "path": ".github/workflows/stackspan-ci.yml" }),
             ),
         )
         .mount(&server)
@@ -96,8 +96,8 @@ async fn checks_files_on_the_default_branch() {
         }
     };
 
-    assert!(exists(".github/workflows/intent-ci.yml").await);
-    assert!(!exists("intent.policy.yml").await, "missing file");
+    assert!(exists(".github/workflows/stackspan-ci.yml").await);
+    assert!(!exists("stackspan.policy.yml").await, "missing file");
     assert!(!exists(".github").await, "a directory is not a file");
 }
 
@@ -112,7 +112,7 @@ async fn rejects_a_malformed_repository_name() {
         .unwrap();
 
     let result = client
-        .file_exists(&token, "no-slash", "intent.policy.yml", "main")
+        .file_exists(&token, "no-slash", "stackspan.policy.yml", "main")
         .await;
     assert!(result.is_err());
 }
@@ -122,7 +122,7 @@ async fn reads_a_text_file_or_reports_it_missing() {
     let server = MockServer::start().await;
     mock_installation_token(&server).await;
     Mock::given(method("GET"))
-        .and(path("/repos/octo/storefront/contents/intent.policy.yml"))
+        .and(path("/repos/octo/storefront/contents/stackspan.policy.yml"))
         .and(query_param("ref", "main"))
         .and(header("accept", "application/vnd.github.raw+json"))
         .respond_with(ResponseTemplate::new(200).set_body_string("version: 1\n"))
@@ -149,7 +149,7 @@ async fn reads_a_text_file_or_reports_it_missing() {
     };
 
     assert_eq!(
-        read("intent.policy.yml").await.unwrap().as_deref(),
+        read("stackspan.policy.yml").await.unwrap().as_deref(),
         Some("version: 1\n")
     );
     assert_eq!(read("missing.yml").await.unwrap(), None);

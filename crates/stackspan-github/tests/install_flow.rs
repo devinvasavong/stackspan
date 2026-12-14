@@ -1,18 +1,18 @@
 //! Integration tests: the full callback verification against a mock GitHub.
 //! Files in `tests/` only see the crate's public API, like any other user.
 
-use intent_github::{
+use serde_json::json;
+use stackspan_github::{
     AppPrivateKey, GitHubAppConfig, GitHubClient, GitHubError, RepositoryScope, Secret,
     verify_installation,
 };
-use serde_json::json;
 use url::Url;
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config() -> GitHubAppConfig {
     GitHubAppConfig {
-        app_slug: "intent-dev".into(),
+        app_slug: "stackspan-dev".into(),
         client_id: "Iv1.test".into(),
         client_secret: Secret::new("test-secret"),
         private_key: AppPrivateKey::from_pem(include_bytes!("fixtures/test-app-key.pem")).unwrap(),

@@ -1,18 +1,18 @@
-# Intent CI: build, unit tests, dependency scan, integration tests and
+# Stackspan CI: build, unit tests, dependency scan, integration tests and
 # migration compatibility for one commit.
 #
-# Intent starts this workflow; nobody else needs to. It always runs the copy of
+# Stackspan starts this workflow; nobody else needs to. It always runs the copy of
 # this file on the default branch (the trusted revision) and checks out the
 # pull request's commit only as data, so a pull request can't change how
 # it is judged. Keep changes to this file behind code review.
 #
-# Evidence: Intent reads each job's conclusion, the commit SHA and artifact
-# digests from the GitHub API. The intent-evidence JSON uploaded below is a
-# convenience summary. It is produced next to untrusted code, so Intent never
+# Evidence: Stackspan reads each job's conclusion, the commit SHA and artifact
+# digests from the GitHub API. The stackspan-evidence JSON uploaded below is a
+# convenience summary. It is produced next to untrusted code, so Stackspan never
 # treats it as proof on its own.
 
-name: Intent CI
-run-name: "Intent ${{ inputs.tool }} · ${{ inputs.intent_run_id }}/${{ inputs.node_id }} #${{ inputs.attempt }}"
+name: Stackspan CI
+run-name: "Stackspan ${{ inputs.tool }} · ${{ inputs.stackspan_run_id }}/${{ inputs.node_id }} #${{ inputs.attempt }}"
 
 on:
   workflow_dispatch:
@@ -32,8 +32,8 @@ on:
         description: Commit to check (full 40-character SHA)
         required: true
         type: string
-      intent_run_id:
-        description: Intent run that requested this job
+      stackspan_run_id:
+        description: Stackspan run that requested this job
         required: true
         type: string
       node_id:
@@ -58,7 +58,7 @@ permissions:
 
 # One job per node attempt, even if a dispatch is retried.
 concurrency:
-  group: intent-ci-${{ inputs.intent_run_id }}-${{ inputs.node_id }}-${{ inputs.attempt }}
+  group: stackspan-ci-${{ inputs.stackspan_run_id }}-${{ inputs.node_id }}-${{ inputs.attempt }}
   cancel-in-progress: false
 
 jobs:
@@ -69,7 +69,7 @@ jobs:
     env:
       TOOL: ${{ inputs.tool }}
       SHA: ${{ inputs.sha }}
-      INTENT_RUN_ID: ${{ inputs.intent_run_id }}
+      STACKSPAN_RUN_ID: ${{ inputs.stackspan_run_id }}
       NODE_ID: ${{ inputs.node_id }}
       ATTEMPT: ${{ inputs.attempt }}
     steps:
@@ -78,7 +78,7 @@ jobs:
       - name: Validate inputs
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character commit SHA"; exit 1; }
-          [[ "$INTENT_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid intent_run_id"; exit 1; }
+          [[ "$STACKSPAN_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid stackspan_run_id"; exit 1; }
           [[ "$NODE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid node_id"; exit 1; }
 
       - name: Check out the commit
@@ -163,19 +163,19 @@ jobs:
           details="$RUNNER_TEMP/details.json"
           [[ -f "$details" ]] || echo '{}' > "$details"
           jq -n \
-            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$INTENT_RUN_ID" --arg node "$NODE_ID" \
+            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$STACKSPAN_RUN_ID" --arg node "$NODE_ID" \
             --argjson attempt "$ATTEMPT" --arg status "$STATUS" --arg workflow_run "$WORKFLOW_RUN_ID" \
             --slurpfile details "$details" \
-            '{schema: 1, tool: $tool, sha: $sha, intent_run_id: $run, node_id: $node, attempt: $attempt,
+            '{schema: 1, tool: $tool, sha: $sha, stackspan_run_id: $run, node_id: $node, attempt: $attempt,
               workflow_run_id: $workflow_run, status: $status, details: $details[0]}' \
-            > "$RUNNER_TEMP/intent-evidence.json"
+            > "$RUNNER_TEMP/stackspan-evidence.json"
 
       - name: Upload evidence summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: intent-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
-          path: ${{ runner.temp }}/intent-evidence.json
+          name: stackspan-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/stackspan-evidence.json
           retention-days: 7
 
   migration:
@@ -188,8 +188,8 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_PASSWORD: intent-disposable
-          POSTGRES_DB: intent_fixture
+          POSTGRES_PASSWORD: stackspan-disposable
+          POSTGRES_DB: stackspan_fixture
         ports:
           - 5432:5432
         options: >-
@@ -200,16 +200,16 @@ jobs:
     env:
       TOOL: ${{ inputs.tool }}
       SHA: ${{ inputs.sha }}
-      INTENT_RUN_ID: ${{ inputs.intent_run_id }}
+      STACKSPAN_RUN_ID: ${{ inputs.stackspan_run_id }}
       NODE_ID: ${{ inputs.node_id }}
       ATTEMPT: ${{ inputs.attempt }}
       FIXTURE: ${{ inputs.fixture }}
-      DATABASE_URL: postgres://postgres:intent-disposable@localhost:5432/intent_fixture
+      DATABASE_URL: postgres://postgres:stackspan-disposable@localhost:5432/stackspan_fixture
     steps:
       - name: Validate inputs
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character commit SHA"; exit 1; }
-          [[ "$INTENT_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid intent_run_id"; exit 1; }
+          [[ "$STACKSPAN_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid stackspan_run_id"; exit 1; }
           [[ "$NODE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid node_id"; exit 1; }
           [[ "$FIXTURE" =~ ^[a-z0-9_-]{1,40}$ ]] || { echo "::error::invalid fixture name"; exit 1; }
 
@@ -219,6 +219,28 @@ jobs:
           ref: ${{ inputs.sha }}
           persist-credentials: false
 
+      # A fixture stands for production's data, so it comes from the default
+      # branch this workflow runs on, never from the pull request: a pull
+      # request can't change the data its own migration is tested against.
+      - name: Check out the fixtures from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .stackspan-fixtures
+          sparse-checkout: db/fixtures
+          persist-credentials: false
+
+      # Before any of the pull request's code runs (npm ci can run install
+      # scripts), so nothing it does can change the loaded data.
+      - name: Load the fixture
+        env:
+          DEFAULT_BRANCH: ${{ github.ref_name }}
+        run: |
+          fixture=".stackspan-fixtures/db/fixtures/$FIXTURE.sql"
+          [[ -f "$fixture" ]] || { echo "::error::db/fixtures/$FIXTURE.sql isn't on $DEFAULT_BRANCH. Fixtures are read from the default branch, not the pull request: merge it there first."; exit 1; }
+          psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file "$fixture"
+          rm -rf .stackspan-fixtures
+
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -227,18 +249,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Load the fixture
-        run: |
-          fixture="db/fixtures/$FIXTURE.sql"
-          [[ -f "$fixture" ]] || { echo "::error::fixture $fixture not found"; exit 1; }
-          psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file "$fixture"
-
       - name: Apply migrations
         run: |
           node -e 'process.exit(require("./package.json").scripts?.["db:migrate"] ? 0 : 1)' \
             || { echo "::error::package.json has no \"db:migrate\" script"; exit 1; }
           # The schema before and after, so the report can say what the
-          # migration dropped. Intent reads it only to add checks.
+          # migration dropped. Stackspan reads it only to add checks.
           columns="select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' order by 1"
           psql "$DATABASE_URL" -Atc "$columns" > "$RUNNER_TEMP/before.txt"
           npm run db:migrate
@@ -256,17 +272,17 @@ jobs:
           details="$RUNNER_TEMP/details.json"
           [[ -f "$details" ]] || echo '{}' > "$details"
           jq -n \
-            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$INTENT_RUN_ID" --arg node "$NODE_ID" \
+            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$STACKSPAN_RUN_ID" --arg node "$NODE_ID" \
             --argjson attempt "$ATTEMPT" --arg status "$STATUS" --arg workflow_run "$WORKFLOW_RUN_ID" \
             --slurpfile details "$details" \
-            '{schema: 1, tool: $tool, sha: $sha, intent_run_id: $run, node_id: $node, attempt: $attempt,
+            '{schema: 1, tool: $tool, sha: $sha, stackspan_run_id: $run, node_id: $node, attempt: $attempt,
               workflow_run_id: $workflow_run, status: $status, details: $details[0]}' \
-            > "$RUNNER_TEMP/intent-evidence.json"
+            > "$RUNNER_TEMP/stackspan-evidence.json"
 
       - name: Upload evidence summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: intent-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
-          path: ${{ runner.temp }}/intent-evidence.json
+          name: stackspan-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/stackspan-evidence.json
           retention-days: 7

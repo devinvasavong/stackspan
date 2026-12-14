@@ -1752,61 +1752,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "intent-api"
-version = "0.1.0"
-dependencies = [
- "aws-config",
- "aws-sdk-bedrockruntime",
- "aws-sdk-dynamodb",
- "aws-sdk-secretsmanager",
- "aws-sdk-sqs",
- "aws_lambda_events",
- "axum",
- "base64 0.22.1",
- "dotenvy",
- "getrandom 0.3.4",
- "hmac 0.12.1",
- "intent-core",
- "intent-github",
- "lambda_http",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tower 0.5.3",
- "tower-http",
- "url",
- "wiremock",
- "zip",
-]
-
-[[package]]
-name = "intent-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde-saphyr",
- "serde_json",
-]
-
-[[package]]
-name = "intent-github"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.3.4",
- "jsonwebtoken",
- "reqwest",
- "serde",
- "serde_json",
- "subtle",
- "thiserror",
- "tokio",
- "url",
- "wiremock",
- "zip",
-]
-
-[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3017,6 +2962,61 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stackspan-api"
+version = "0.1.0"
+dependencies = [
+ "aws-config",
+ "aws-sdk-bedrockruntime",
+ "aws-sdk-dynamodb",
+ "aws-sdk-secretsmanager",
+ "aws-sdk-sqs",
+ "aws_lambda_events",
+ "axum",
+ "base64 0.22.1",
+ "dotenvy",
+ "getrandom 0.3.4",
+ "hmac 0.12.1",
+ "lambda_http",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "stackspan-core",
+ "stackspan-github",
+ "tokio",
+ "tower 0.5.3",
+ "tower-http",
+ "url",
+ "wiremock",
+ "zip",
+]
+
+[[package]]
+name = "stackspan-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+]
+
+[[package]]
+name = "stackspan-github"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "url",
+ "wiremock",
+ "zip",
+]
 
 [[package]]
 name = "strsim"

@@ -54,7 +54,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <path d="M5 19 12 5l7 14M8.5 13h7" />
             </svg>
           </span>
-          <span className="brand-name">Intent</span>
+          <span className="brand-name">Stackspan</span>
         </Link>
 
         <nav className="nav" aria-label="Primary">

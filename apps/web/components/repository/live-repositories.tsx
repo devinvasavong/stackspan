@@ -10,7 +10,7 @@ import { ConnectFirst, LoadError, TableSkeleton } from "../ui/live-states";
 import { PageHeader } from "../ui/page-header";
 import { Badge, Status } from "../ui/status";
 
-/** Everything Intent knows about the connected repository, each part loaded on its own. */
+/** Everything Stackspan knows about the connected repository, each part loaded on its own. */
 async function loadRepository(session: Session) {
   const id = session.repository_id;
   const [templates, policies, target, events, runs] = await Promise.all([
@@ -61,7 +61,7 @@ export function LiveRepositories() {
     return (
       <>
         {header}
-        <ConnectFirst>Intent checks pull requests in a repository where its GitHub App is installed.</ConnectFirst>
+        <ConnectFirst>Stackspan checks pull requests in a repository where its GitHub App is installed.</ConnectFirst>
       </>
     );
   }

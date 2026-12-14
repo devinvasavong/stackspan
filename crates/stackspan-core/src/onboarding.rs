@@ -1,6 +1,6 @@
 //! Repository onboarding rules (PRD §6.1 step 3, FR-01).
 //!
-//! Intent only dispatches workflows it trusts, so a repository must contain
+//! Stackspan only dispatches workflows it trusts, so a repository must contain
 //! these files on its default branch before it can be connected. This module
 //! decides what is required and whether a repository passes; it never talks to
 //! GitHub itself.
@@ -11,7 +11,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemplateRequirement {
     pub path: &'static str,
-    /// What Intent uses the file for.
+    /// What Stackspan uses the file for.
     pub purpose: &'static str,
     /// What to do when it is missing.
     pub remedy: &'static str,
@@ -21,19 +21,19 @@ pub struct TemplateRequirement {
 /// compiled into the binary and lives for the whole program.
 pub const REQUIRED_TEMPLATES: &[TemplateRequirement] = &[
     TemplateRequirement {
-        path: ".github/workflows/intent-ci.yml",
+        path: ".github/workflows/stackspan-ci.yml",
         purpose: "Build, unit tests, dependency scan and integration tests",
-        remedy: "Copy templates/repository/.github/workflows/intent-ci.yml from the Intent repository to the default branch.",
+        remedy: "Copy templates/repository/.github/workflows/stackspan-ci.yml from the Stackspan repository to the default branch.",
     },
     TemplateRequirement {
-        path: ".github/workflows/intent-preview.yml",
+        path: ".github/workflows/stackspan-preview.yml",
         purpose: "Preview deployment and health check",
-        remedy: "Copy templates/repository/.github/workflows/intent-preview.yml from the Intent repository to the default branch.",
+        remedy: "Copy templates/repository/.github/workflows/stackspan-preview.yml from the Stackspan repository to the default branch.",
     },
     TemplateRequirement {
-        path: "intent.policy.yml",
+        path: "stackspan.policy.yml",
         purpose: "Release policy: required checks, conditions, approval and limits",
-        remedy: "Copy templates/repository/intent.policy.yml from the Intent repository to the root of the default branch.",
+        remedy: "Copy templates/repository/stackspan.policy.yml from the Stackspan repository to the root of the default branch.",
     },
 ];
 
@@ -101,9 +101,12 @@ mod tests {
 
     #[test]
     fn lists_missing_templates_with_a_remedy() {
-        let report = TemplateReport::build("main", |path| path != "intent.policy.yml");
+        let report = TemplateReport::build("main", |path| path != "stackspan.policy.yml");
         assert!(!report.ready);
-        assert_eq!(report.missing().collect::<Vec<_>>(), ["intent.policy.yml"]);
+        assert_eq!(
+            report.missing().collect::<Vec<_>>(),
+            ["stackspan.policy.yml"]
+        );
         let missing = report.files.iter().find(|f| !f.present).unwrap();
         assert!(missing.remedy.is_some());
     }

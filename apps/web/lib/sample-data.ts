@@ -74,7 +74,7 @@ export const runs: Run[] = [
       { at: "10:39:52.913", level: "info", source: "analyze", message: "app/api/checkout/route.ts → checkout_api_changed" },
       { at: "10:39:53.010", level: "info", source: "policy", message: "preview-release v3 requires 6 checks" },
       { at: "10:40:07.415", level: "plan", source: "plan", message: "Revision 1 · 7 nodes · valid" },
-      { at: "10:40:08.002", level: "info", source: "dispatch", message: "build, dependency_scan → GitHub Actions · intent-ci.yml@4f2a9c1" },
+      { at: "10:40:08.002", level: "info", source: "dispatch", message: "build, dependency_scan → GitHub Actions · stackspan-ci.yml@4f2a9c1" },
       { at: "10:42:22.117", level: "info", source: "result", message: "build passed · artifact sha256:9b1f…e02" },
       { at: "10:43:28.541", level: "warn", source: "result", message: "migration_compatibility passed · note: orders.fulfillment_state NOT NULL with default" },
       { at: "10:43:41.902", level: "plan", source: "plan", message: "Revision 2 · added integration_tests (orders)" },
@@ -285,13 +285,13 @@ export const auditEvents: AuditEvent[] = [
 ];
 
 export const tools: Tool[] = [
-  { id: "build", input: "Repository, SHA, workflow ref", evidence: "Conclusion, artifact digest", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
-  { id: "unit_tests", input: "Repository, SHA", evidence: "Test results", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
-  { id: "dependency_scan", input: "Repository, SHA", evidence: "Severity results, scanner metadata", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
-  { id: "integration_tests", input: "Repository, SHA, approved suite", evidence: "Integration result", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
-  { id: "migration_compatibility", input: "Repository, SHA, fixture ID", evidence: "Result against disposable DB", workflow: "intent-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
-  { id: "deploy_preview", input: "SHA, artifact, preview target", evidence: "Deployment ID, URL, provenance", workflow: "intent-preview.yml", pinnedRef: "4f2a9c1", enabled: true },
-  { id: "preview_health", input: "Deployment ID, preapproved URL", evidence: "HTTP health result", workflow: "intent-preview.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "build", input: "Repository, SHA, workflow ref", evidence: "Conclusion, artifact digest", workflow: "stackspan-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "unit_tests", input: "Repository, SHA", evidence: "Test results", workflow: "stackspan-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "dependency_scan", input: "Repository, SHA", evidence: "Severity results, scanner metadata", workflow: "stackspan-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "integration_tests", input: "Repository, SHA, approved suite", evidence: "Integration result", workflow: "stackspan-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "migration_compatibility", input: "Repository, SHA, fixture ID", evidence: "Result against disposable DB", workflow: "stackspan-ci.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "deploy_preview", input: "SHA, artifact, preview target", evidence: "Deployment ID, URL, provenance", workflow: "stackspan-preview.yml", pinnedRef: "4f2a9c1", enabled: true },
+  { id: "preview_health", input: "Deployment ID, preapproved URL", evidence: "HTTP health result", workflow: "stackspan-preview.yml", pinnedRef: "4f2a9c1", enabled: true },
   { id: "read_job_logs", input: "Provider run ID", evidence: "Sanitized log excerpts", workflow: "API read", pinnedRef: "—", enabled: true },
 ];
 

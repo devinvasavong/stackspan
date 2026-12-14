@@ -41,13 +41,15 @@ export function LiveRunDetail({ runId }: { runId: string }) {
   const repositoryId = state.kind === "ready" ? state.session.repository_id : null;
 
   // Planning (with a model) and dispatch finish after the webhook replies:
-  // check back quietly until the run settles, for at most a minute.
+  // check back quietly until the run settles. Every 2 seconds for a minute,
+  // then every 30 until a stalled dispatch would show (about 6 minutes).
   useEffect(() => {
     if (!settling || repositoryId === null) return;
     let tries = 0;
     let stopped = false;
     const timer = setInterval(async () => {
-      if (++tries > 30) clearInterval(timer);
+      if (++tries > 200) clearInterval(timer);
+      if (tries > 30 && tries % 15 !== 0) return;
       const result = await api.run(repositoryId, runId);
       if (!stopped && result.ok) setUpdated(result.data.run);
     }, 2000);
@@ -190,10 +192,20 @@ function RunSummary({ run, pullUrl }: { run: LiveRun; pullUrl: string }) {
           </dd>
         </div>
         <div className="run-fact">
-          <dt>Workflows run on</dt>
+          <dt>Tests</dt>
           <dd>
-            {run.base_ref ? <span className="mono">{run.base_ref}</span> : <span className="muted">Not dispatched yet</span>}
-            <span className="run-fact-sub">From Intent&apos;s templates, never the pull request</span>
+            <span>
+              Commit <span className="mono">{run.head_sha.slice(0, 7)}</span>
+            </span>
+            <span className="run-fact-sub">
+              {run.base_ref ? (
+                <>
+                  With the workflow files on <span className="mono">{run.base_ref}</span>, so the pull request can&apos;t change its own checks
+                </>
+              ) : (
+                "With the workflow files on the default branch, so the pull request can't change its own checks"
+              )}
+            </span>
           </dd>
         </div>
         <div className="run-fact run-fact-wide">
@@ -296,7 +308,7 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
           </button>
         }
       >
-        {failure ?? run.analysis_error ?? "Intent reads the pull request's changed files and matches them to the release policy's conditions."}
+        {failure ?? run.analysis_error ?? "Stackspan reads the pull request's changed files and matches them to the release policy's conditions."}
       </Notice>
     );
   }
@@ -324,9 +336,27 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
     );
   }
   if (run.status === "dispatching") {
+    if (dispatchStalled(run)) {
+      return (
+        <Notice
+          tone="warning"
+          role={failure ? "alert" : undefined}
+          title="Dispatch didn't finish"
+          actions={
+            <button type="button" className="button button-secondary" onClick={dispatch} aria-disabled={working || undefined}>
+              {working ? <span className="button-spinner" aria-hidden="true" /> : null}
+              {working ? "Resuming…" : "Resume dispatch"}
+            </button>
+          }
+        >
+          {failure ??
+            "Starting this run's checks stopped partway. Resuming asks GitHub which checks already started, records those, and starts only the rest."}
+        </Notice>
+      );
+    }
     return (
       <Notice tone="info" title="Dispatching checks">
-        Intent is starting the plan&apos;s first checks in GitHub Actions.
+        Stackspan is starting the plan&apos;s checks in GitHub Actions.
       </Notice>
     );
   }
@@ -341,14 +371,15 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
     }
     return (
       <Notice tone="info" title="Checks are running in GitHub Actions">
-        {running === 1 ? "1 workflow is" : `${running} workflows are`} running on {run.base_ref}. Results are read from GitHub as each one finishes, and the checks that wait on them start then.
+        {running === 1 ? "1 workflow is" : `${running} workflows are`} checking commit{" "}
+        <span className="mono">{run.head_sha.slice(0, 7)}</span>. Results are read from GitHub as each one finishes, and the checks that wait on them start then.
       </Notice>
     );
   }
   if (run.status === "checks_passed") {
     return (
       <Notice tone="success" title="Every planned check passed">
-        Each result was read from GitHub&apos;s own record of the workflow run Intent started. Policy evaluation and approval come next.
+        Each result was read from GitHub&apos;s own record of the workflow run Stackspan started. Policy evaluation and approval come next.
       </Notice>
     );
   }
@@ -392,6 +423,14 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
       {failure ?? run.dispatch_error ?? "The plan is validated. Dispatching starts its first checks as GitHub Actions workflows on the default branch."}
     </Notice>
   );
+}
+
+/** `dispatcher::CLAIM_LEASE_SECONDS`: a dispatch older than this has stopped. */
+const DISPATCH_LEASE_SECONDS = 300;
+
+function dispatchStalled(run: LiveRun) {
+  const at = run.dispatch_claim?.at;
+  return at === undefined || Date.now() / 1000 - at >= DISPATCH_LEASE_SECONDS;
 }
 
 const jobStates: Record<Job["status"], { label: string; tone: Tone }> = {

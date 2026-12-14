@@ -17,8 +17,8 @@ pub fn workflow_for(tool: &str) -> Option<&'static str> {
         | "dependency_scan"
         | "integration_tests"
         | "migration_compatibility"
-        | "data_migration_check" => Some("intent-ci.yml"),
-        "deploy_preview" | "preview_health" => Some("intent-preview.yml"),
+        | "data_migration_check" => Some("stackspan-ci.yml"),
+        "deploy_preview" | "preview_health" => Some("stackspan-preview.yml"),
         _ => None,
     }
 }
@@ -64,7 +64,7 @@ pub fn request(
     let mut inputs = BTreeMap::new();
     inputs.insert("tool", node.id.clone());
     inputs.insert("sha", sha.to_owned());
-    inputs.insert("intent_run_id", run_id.to_owned());
+    inputs.insert("stackspan_run_id", run_id.to_owned());
     inputs.insert("node_id", node.id.clone());
     inputs.insert("attempt", attempt.to_string());
     // A fixed fixture, never a model's or a pull request's choice.
@@ -79,7 +79,7 @@ pub fn request(
     })
 }
 
-/// A node's job as Intent knows it.
+/// A node's job as Stackspan knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub node_id: String,
@@ -108,7 +108,7 @@ pub enum JobStatus {
     Succeeded,
     Failed,
     /// Finished, but the result can't count: cancelled, re-run by hand,
-    /// missing its artifact, or not the run Intent dispatched.
+    /// missing its artifact, or not the run Stackspan dispatched.
     Inconclusive,
 }
 
@@ -185,7 +185,7 @@ mod tests {
         Job {
             node_id: node.into(),
             attempt,
-            workflow: "intent-ci.yml".into(),
+            workflow: "stackspan-ci.yml".into(),
             status,
             workflow_run_id: None,
             html_url: None,
@@ -222,7 +222,7 @@ mod tests {
         let plan = plan();
         let build = &plan.nodes[0];
         let req = request(build, "1797283000000-3f9c2a1", SHA, 1).unwrap();
-        assert_eq!(req.workflow, "intent-ci.yml");
+        assert_eq!(req.workflow, "stackspan-ci.yml");
         assert_eq!(req.inputs["sha"], SHA);
         assert_eq!(req.inputs["attempt"], "1");
         let health = plan
@@ -232,7 +232,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             request(health, "r1", SHA, 1).unwrap().workflow,
-            "intent-preview.yml"
+            "stackspan-preview.yml"
         );
 
         assert!(request(build, "r1", "abc", 1).is_err());

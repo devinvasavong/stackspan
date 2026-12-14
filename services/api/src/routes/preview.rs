@@ -6,7 +6,7 @@
 //! POST /repositories/{id}/preview-target            validate and save a target
 //! GET  /repositories/{id}/preview-target/variables  compare the variables again
 //!
-//! Intent stores the target and reads the repository's variables to confirm
+//! Stackspan stores the target and reads the repository's variables to confirm
 //! the preview workflow will deploy to the same place. It never writes them:
 //! the GitHub App stays read-only.
 
@@ -15,9 +15,9 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use intent_core::preview_target::{PRODUCTION_BRANCHES, PreviewTargetInput};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use stackspan_core::preview_target::{PRODUCTION_BRANCHES, PreviewTargetInput};
 
 use super::policies::{authorize, bad_json, storage_unavailable};
 use crate::AppState;

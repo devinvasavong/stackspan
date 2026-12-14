@@ -12,18 +12,18 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
-use intent_github::{
+use serde_json::json;
+use stackspan_github::{
     GitHubError, InstallState, RepositoryScope, SetupAction, SetupCallback, install_url,
     verify_installation,
 };
-use serde_json::json;
 
 use super::error;
 use crate::onboarding::check_templates;
 use crate::session::{OnboardingSession, SESSION_COOKIE, SESSION_LIFETIME_SECONDS, session_cookie};
 use crate::{AppState, GitHub};
 
-const STATE_COOKIE: &str = "intent_gh_state";
+const STATE_COOKIE: &str = "stackspan_gh_state";
 /// Ten minutes to finish the install on GitHub.
 const STATE_MAX_AGE_SECONDS: u32 = 600;
 
@@ -213,7 +213,7 @@ fn cookies<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item = &'
         .map(|(_, value)| value)
 }
 
-/// The onboarding session: the first `intent_session` cookie that verifies.
+/// The onboarding session: the first `stackspan_session` cookie that verifies.
 ///
 /// Older versions set it with `Path=/github`. A browser that still holds one
 /// sends it ahead of the current cookie on `/github/...` requests, so taking

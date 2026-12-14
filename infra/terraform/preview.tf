@@ -1,4 +1,4 @@
-# Previews (onboarding step 4): the repository's intent-preview.yml exchanges
+# Previews (onboarding step 4): the repository's stackspan-preview.yml exchanges
 # GitHub's OIDC token for short-lived credentials of this role. No AWS keys
 # are stored in GitHub. Created only when a preview repository and app are set.
 
@@ -31,7 +31,7 @@ locals {
 resource "aws_iam_role" "preview" {
   count       = local.preview_enabled ? 1 : 0
   name        = "${var.name_prefix}-preview"
-  description = "Assumed by ${var.preview_repository}'s Intent preview workflow, on ${var.preview_default_branch} only."
+  description = "Assumed by ${var.preview_repository}'s Stackspan preview workflow, on ${var.preview_default_branch} only."
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -42,7 +42,7 @@ resource "aws_iam_role" "preview" {
       Condition = {
         StringEquals = {
           "${local.github_oidc_url}:aud" = "sts.amazonaws.com"
-          # Intent dispatches on the default branch. A pull request's own
+          # Stackspan dispatches on the default branch. A pull request's own
           # workflows run on other refs and can't assume this role.
           "${local.github_oidc_url}:sub" = "${local.preview_subject_prefix}:ref:refs/heads/${var.preview_default_branch}"
         }

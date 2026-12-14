@@ -1,7 +1,7 @@
 [workspace]
 members = [
-    "crates/intent-core",
-    "crates/intent-github",
+    "crates/stackspan-core",
+    "crates/stackspan-github",
     "services/api",
 ]
 resolver = "2"

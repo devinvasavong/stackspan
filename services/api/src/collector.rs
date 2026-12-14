@@ -1,18 +1,18 @@
 //! Result collection (PRD FR-08): reads each running job's workflow run from
-//! GitHub's API, judges it with `intent_core::results`, saves the outcome and
+//! GitHub's API, judges it with `stackspan_core::results`, saves the outcome and
 //! its evidence, then starts whatever the results unblocked.
 //!
 //! Triggered by a `workflow_run` webhook (the delivery only says which run
 //! to look at: the result itself is always read from the API) or by the
 //! dashboard while a run executes.
 
-use intent_core::dispatch::{JobStatus, latest, ready};
-use intent_core::replan::{Adaptation, adapt};
-use intent_core::results::{
+use stackspan_core::dispatch::{JobStatus, latest, ready};
+use stackspan_core::replan::{Adaptation, adapt};
+use stackspan_core::results::{
     ArtifactRef, Evidence, ObservedRun, Outcome, Progress, evidence_artifact, judge, progress,
     reported_dropped_columns,
 };
-use intent_github::GitHubError;
+use stackspan_github::GitHubError;
 
 use crate::AppState;
 use crate::dispatcher::{dispatch_ready, now};
@@ -41,6 +41,11 @@ pub async fn collect(
     let Some(run) = state.store.run(repository_id, run_id).await? else {
         return Ok(None);
     };
+    // A dispatch that died leaves the run `Dispatching`; dispatching again
+    // takes it over once its claim is stale (and does nothing before).
+    if run.status == RunState::Dispatching {
+        return dispatch_ready(state, repository_id, run_id, installation_id).await;
+    }
     if run.status != RunState::Executing {
         return Ok(Some(run));
     }
@@ -97,7 +102,7 @@ async fn plan_limits(state: &AppState, run: &StoredRun) -> Result<(u32, u32), St
             .map(|stored| stored.policy),
         None => None,
     }
-    .unwrap_or_else(intent_core::release_policy::PolicyDocument::starter);
+    .unwrap_or_else(stackspan_core::release_policy::PolicyDocument::starter);
     let limits = &policy.release.limits;
     Ok((limits.max_plan_revisions, limits.max_execution_minutes))
 }
@@ -263,9 +268,9 @@ async fn read_results(
 /// missing reads as nothing reported.
 async fn reported_columns(
     github: &crate::GitHub,
-    token: &intent_github::InstallationToken,
+    token: &stackspan_github::InstallationToken,
     run: &StoredRun,
-    job: &intent_core::dispatch::Job,
+    job: &stackspan_core::dispatch::Job,
     evidence: &Evidence,
 ) -> Vec<String> {
     let name = evidence_artifact(&job.node_id, job.attempt);
@@ -282,7 +287,7 @@ async fn reported_columns(
             token,
             &run.repository,
             artifact.id,
-            "intent-evidence.json",
+            "stackspan-evidence.json",
             64 * 1024,
         )
         .await
@@ -305,7 +310,7 @@ fn explain(err: &GitHubError) -> String {
         }
         other => {
             eprintln!("collect: {other}");
-            "GitHub couldn't be reached to read results. Intent tries again on the next update.".into()
+            "GitHub couldn't be reached to read results. Stackspan tries again on the next update.".into()
         }
     }
 }

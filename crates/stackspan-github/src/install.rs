@@ -44,10 +44,10 @@ mod tests {
 
     #[test]
     fn builds_the_install_url() {
-        let url = install_url("intent-dev", "abc123");
+        let url = install_url("stackspan-dev", "abc123");
         assert_eq!(
             url.as_str(),
-            "https://github.com/apps/intent-dev/installations/new?state=abc123"
+            "https://github.com/apps/stackspan-dev/installations/new?state=abc123"
         );
     }
 

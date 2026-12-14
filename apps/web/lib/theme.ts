@@ -16,7 +16,7 @@ export function setThemePreference(preference: ThemePreference) {
   } catch {
     // Storage unavailable: the choice lasts for this page only.
   }
-  const apply = (window as unknown as { __intentApplyTheme?: () => void }).__intentApplyTheme;
+  const apply = (window as unknown as { __stackspanApplyTheme?: () => void }).__stackspanApplyTheme;
   if (apply) apply();
 }
 

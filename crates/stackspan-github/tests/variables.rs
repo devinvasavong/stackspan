@@ -1,14 +1,14 @@
 //! Step 4 against a mock GitHub: a variables-only token and the variable list.
 
-use intent_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, GitHubError, Secret};
 use serde_json::json;
+use stackspan_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, GitHubError, Secret};
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config() -> GitHubAppConfig {
     GitHubAppConfig {
-        app_slug: "intent-dev".into(),
+        app_slug: "stackspan-dev".into(),
         client_id: "Iv1.test".into(),
         client_secret: Secret::new("test-secret"),
         private_key: AppPrivateKey::from_pem(include_bytes!("fixtures/test-app-key.pem")).unwrap(),

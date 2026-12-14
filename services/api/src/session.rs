@@ -17,7 +17,7 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-pub const SESSION_COOKIE: &str = "intent_session";
+pub const SESSION_COOKIE: &str = "stackspan_session";
 pub const SESSION_LIFETIME_SECONDS: u64 = 60 * 60;
 const MIN_SECRET_BYTES: usize = 32;
 

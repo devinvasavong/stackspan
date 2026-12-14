@@ -7,7 +7,7 @@ variable "aws_region" {
 variable "name_prefix" {
   description = "Short prefix for resources created by this stack."
   type        = string
-  default     = "intent"
+  default     = "stackspan"
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{1,14}$", var.name_prefix))
@@ -18,7 +18,7 @@ variable "name_prefix" {
 variable "lambda_zip_path" {
   description = "Path to the Rust Lambda ZIP, relative to infra/terraform."
   type        = string
-  default     = "../../target/lambda/intent-api/bootstrap.zip"
+  default     = "../../target/lambda/stackspan-api/bootstrap.zip"
 }
 
 variable "web_origin" {
@@ -44,7 +44,7 @@ variable "bedrock_model_id" {
 }
 
 variable "preview_repository" {
-  description = "GitHub repository (owner/name) whose Intent preview workflow may deploy previews, e.g. devinvasavong/stackspan-sandbox. Leave empty to skip the preview role."
+  description = "GitHub repository (owner/name) whose Stackspan preview workflow may deploy previews, e.g. devinvasavong/stackspan-sandbox. Leave empty to skip the preview role."
   type        = string
   default     = ""
 
@@ -55,7 +55,7 @@ variable "preview_repository" {
 }
 
 variable "preview_default_branch" {
-  description = "The preview repository's default branch: Intent dispatches workflows there, so only runs on it may assume the preview role."
+  description = "The preview repository's default branch: Stackspan dispatches workflows there, so only runs on it may assume the preview role."
   type        = string
   default     = "main"
 }
@@ -67,9 +67,9 @@ variable "preview_amplify_app_id" {
 }
 
 variable "preview_branch" {
-  description = "Amplify branch the previews deploy to (Intent's preview target branch)."
+  description = "Amplify branch the previews deploy to (Stackspan's preview target branch)."
   type        = string
-  default     = "intent-preview"
+  default     = "stackspan-preview"
 }
 
 variable "create_github_oidc_provider" {
@@ -90,7 +90,7 @@ variable "preview_oidc_subject_prefix" {
 }
 
 variable "preview_aws_region" {
-  description = "Region of the preview Amplify app, if it isn't aws_region. Must match the repository's INTENT_AWS_REGION variable."
+  description = "Region of the preview Amplify app, if it isn't aws_region. Must match the repository's STACKSPAN_AWS_REGION variable."
   type        = string
   default     = ""
 }

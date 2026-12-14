@@ -41,14 +41,14 @@ const fields: { name: TargetField; label: string; hint: string; placeholder: str
     name: "branch",
     label: "Preview branch",
     hint: "The Amplify branch previews deploy to. Never the default branch or a production branch.",
-    placeholder: "intent-preview",
+    placeholder: "stackspan-preview",
     mono: true,
   },
   {
     name: "role_arn",
     label: "Preview role ARN",
-    hint: "The workflow assumes this role through GitHub OIDC. Intent stores only the ARN and never holds AWS credentials.",
-    placeholder: "arn:aws:iam::123456789012:role/intent-preview",
+    hint: "The workflow assumes this role through GitHub OIDC. Stackspan stores only the ARN and never holds AWS credentials.",
+    placeholder: "arn:aws:iam::123456789012:role/stackspan-preview",
     mono: true,
   },
   { name: "health_path", label: "Health check path", hint: "Checked on the preview after each deploy.", placeholder: "/api/health", mono: true },
@@ -192,7 +192,7 @@ function LiveEditor({ session, listing }: { session: Session; listing: PreviewTa
     <>
       <PageHeader
         title="Preview target"
-        description="Where Intent deploys previews of a change before anything reaches production."
+        description="Where Stackspan deploys previews of a change before anything reaches production."
         meta={
           <>
             <span className="mono">{session.repository}</span>
@@ -272,7 +272,7 @@ function LiveEditor({ session, listing }: { session: Session; listing: PreviewTa
 }
 
 /**
- * The repository variables the preview workflow reads. Intent only reads
+ * The repository variables the preview workflow reads. Stackspan only reads
  * them; the person sets them, so the role and app stay under their control.
  */
 function VariablesCard({
@@ -332,7 +332,7 @@ function VariablesCard({
     );
   } else if (variables.status === "missing_permission") {
     body = (
-      <Notice compact tone="warning" title="Intent can't read repository variables yet" actions={checkAgain}>
+      <Notice compact tone="warning" title="Stackspan can't read repository variables yet" actions={checkAgain}>
         {variables.message}
       </Notice>
     );

@@ -3,7 +3,7 @@
 //! GET  /session                                the connected repository, if any
 //! GET  /repositories/{id}/policies             saved versions, the catalog of
 //!                                              allowed names, and the repository's
-//!                                              own intent.policy.yml when nothing
+//!                                              own stackspan.policy.yml when nothing
 //!                                              is saved yet
 //! POST /repositories/{id}/policies/validate    check a draft without saving
 //! POST /repositories/{id}/policies             save a draft as the next version
@@ -17,11 +17,11 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use intent_core::release_policy::{
-    APPROVER_ROLES, CONDITIONS, GATEABLE_CHECKS, LIMIT_BOUNDS, PolicyDocument,
-};
 use serde::Deserialize;
 use serde_json::json;
+use stackspan_core::release_policy::{
+    APPROVER_ROLES, CONDITIONS, GATEABLE_CHECKS, LIMIT_BOUNDS, PolicyDocument,
+};
 
 use super::error;
 use crate::AppState;

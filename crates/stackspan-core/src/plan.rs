@@ -480,7 +480,7 @@ mod tests {
 
     fn policy() -> PolicyDocument {
         PolicyDocument::from_yaml(include_str!(
-            "../../../templates/repository/intent.policy.yml"
+            "../../../templates/repository/stackspan.policy.yml"
         ))
         .unwrap()
     }

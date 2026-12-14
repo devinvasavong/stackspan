@@ -73,7 +73,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "status": "ok", "service": "intent-api" }))
+    Json(json!({ "status": "ok", "service": "stackspan-api" }))
 }
 
 async fn not_found() -> Response {
@@ -100,7 +100,7 @@ mod tests {
     use super::router;
     use crate::session::{OnboardingSession, SessionKey};
     use crate::{AppState, GitHub, Inner};
-    use intent_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, Secret};
+    use stackspan_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, Secret};
 
     fn session_key() -> SessionKey {
         SessionKey::new(&[7u8; 32]).unwrap()
@@ -112,19 +112,23 @@ mod tests {
 
     /// `client` decides which GitHub the app talks to: the real one or a mock.
     fn app_with(client: Option<GitHubClient>) -> axum::Router {
+        router(state_with(client))
+    }
+
+    fn state_with(client: Option<GitHubClient>) -> AppState {
         let github = client.map(|client| GitHub {
             config: GitHubAppConfig {
-                app_slug: "intent-dev".into(),
+                app_slug: "stackspan-dev".into(),
                 client_id: "Iv1.test".into(),
                 client_secret: Secret::new("test-secret"),
                 private_key: AppPrivateKey::from_pem(include_bytes!(
-                    "../../../../crates/intent-github/tests/fixtures/test-app-key.pem"
+                    "../../../../crates/stackspan-github/tests/fixtures/test-app-key.pem"
                 ))
                 .unwrap(),
             },
             client,
         });
-        router(AppState(Arc::new(Inner {
+        AppState(Arc::new(Inner {
             github,
             secure_cookies: true,
             session_key: session_key(),
@@ -133,7 +137,153 @@ mod tests {
             webhook_secret: Some(WEBHOOK_SECRET.to_vec()),
             planner: None,
             queue: crate::queue::Queue::InProcess,
-        })))
+        }))
+    }
+
+    /// A run left `Dispatching` by a dispatch that died after GitHub started
+    /// `build` but before the run was saved, with a claim `age` seconds old.
+    async fn stuck_run(state: &AppState, age: u64) -> String {
+        use serde_json::json;
+
+        let received = state
+            .store
+            .record_pull_request(crate::webhook::PullRequestEvent {
+                repository_id: 7,
+                repository: "octo/app".into(),
+                number: 5,
+                action: "opened".into(),
+                title: "Orders".into(),
+                head_sha: "a".repeat(40),
+                head_ref: "feature/orders".into(),
+                sender: "octo".into(),
+                installation_id: 42,
+                default_branch: "main".into(),
+            })
+            .await
+            .unwrap();
+        let plan: stackspan_core::plan::CompiledPlan = serde_json::from_value(json!({
+            "revision": 1, "policy_version": null, "summary": "s", "planner": "policy",
+            "corrections": [], "estimated_minutes": 10, "within_limits": true,
+            "nodes": [
+                { "id": "build", "depends_on": [], "origin": { "kind": "required" }, "reason": "r" },
+                { "id": "dependency_scan", "depends_on": [], "origin": { "kind": "required" }, "reason": "r" },
+                { "id": "unit_tests", "depends_on": ["build"], "origin": { "kind": "required" }, "reason": "r" }
+            ]
+        }))
+        .unwrap();
+        let at = crate::dispatcher::now() - age;
+        state
+            .store
+            .transition(
+                7,
+                &received.run_id,
+                &[crate::store::RunState::Queued],
+                &|run| {
+                    run.plan = Some(plan.clone());
+                    run.status = crate::store::RunState::Dispatching;
+                    run.dispatch_claim = Some(crate::store::DispatchClaim {
+                        id: "dead".into(),
+                        at,
+                        recovers: false,
+                    });
+                },
+            )
+            .await
+            .unwrap();
+        received.run_id
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_that_died_is_taken_over_without_starting_checks_twice() {
+        use serde_json::json;
+        use wiremock::matchers::{body_partial_json, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let github = MockServer::start().await;
+        let state = state_with(Some(
+            GitHubClient::with_base_urls(
+                url::Url::parse(&format!("{}/", github.uri())).unwrap(),
+                url::Url::parse(&format!("{}/", github.uri())).unwrap(),
+            )
+            .unwrap(),
+        ));
+        let run_id = stuck_run(&state, crate::dispatcher::CLAIM_LEASE_SECONDS + 60).await;
+
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+            .mount(&github)
+            .await;
+        // GitHub already runs build #1 for this run; another run's build doesn't count.
+        Mock::given(method("GET"))
+            .and(path(
+                "/repos/octo/app/actions/workflows/stackspan-ci.yml/runs",
+            ))
+            .and(query_param("event", "workflow_dispatch"))
+            .and(query_param("branch", "main"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "workflow_runs": [
+                { "id": 900, "html_url": "https://github.com/octo/app/actions/runs/900",
+                  "display_title": "Stackspan build · 1797000000000-bbbbbbb/build #1" },
+                { "id": 901, "html_url": "https://github.com/octo/app/actions/runs/901",
+                  "display_title": format!("Stackspan build · {run_id}/build #1") }
+            ] })),
+            )
+            .expect(1)
+            .mount(&github)
+            .await;
+        for (tool, expected, id) in [("build", 0, 0), ("dependency_scan", 1, 902)] {
+            Mock::given(method("POST"))
+                .and(path(
+                    "/repos/octo/app/actions/workflows/stackspan-ci.yml/dispatches",
+                ))
+                .and(body_partial_json(json!({ "inputs": { "tool": tool } })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "workflow_run_id": id,
+                    "html_url": format!("https://github.com/octo/app/actions/runs/{id}")
+                })))
+                .expect(expected)
+                .mount(&github)
+                .await;
+        }
+
+        let run = crate::dispatcher::dispatch_ready(&state, 7, &run_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, crate::store::RunState::Executing);
+        assert_eq!(run.dispatch_claim, None);
+        let started: Vec<_> = run
+            .jobs
+            .iter()
+            .map(|j| (j.node_id.as_str(), j.workflow_run_id))
+            .collect();
+        assert_eq!(
+            started,
+            [("build", Some(901)), ("dependency_scan", Some(902))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_in_progress_is_left_alone() {
+        use wiremock::MockServer;
+
+        let github = MockServer::start().await;
+        let state = state_with(Some(
+            GitHubClient::with_base_urls(
+                url::Url::parse(&format!("{}/", github.uri())).unwrap(),
+                url::Url::parse(&format!("{}/", github.uri())).unwrap(),
+            )
+            .unwrap(),
+        ));
+        let run_id = stuck_run(&state, 30).await;
+        let run = crate::dispatcher::dispatch_ready(&state, 7, &run_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, crate::store::RunState::Dispatching);
+        assert_eq!(run.dispatch_claim.unwrap().id, "dead");
+        assert!(github.received_requests().await.unwrap().is_empty());
     }
 
     async fn get(app: axum::Router, uri: &str, cookie: Option<&str>) -> axum::response::Response {
@@ -159,12 +309,12 @@ mod tests {
 
         let location = response.headers()[header::LOCATION].to_str().unwrap();
         assert!(
-            location.starts_with("https://github.com/apps/intent-dev/installations/new?state=")
+            location.starts_with("https://github.com/apps/stackspan-dev/installations/new?state=")
         );
 
         let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
         let state = location.split("state=").nth(1).unwrap();
-        assert!(cookie.starts_with(&format!("intent_gh_state={state};")));
+        assert!(cookie.starts_with(&format!("stackspan_gh_state={state};")));
         assert!(
             cookie.contains("HttpOnly")
                 && cookie.contains("Secure")
@@ -193,21 +343,21 @@ mod tests {
         assert_eq!(missing.status(), StatusCode::SEE_OTHER);
         assert_eq!(location(&missing), format!("{CONNECT_PAGE}invalid_state"));
 
-        let wrong = get(app(true), uri, Some("intent_gh_state=xyz")).await;
+        let wrong = get(app(true), uri, Some("stackspan_gh_state=xyz")).await;
         assert_eq!(location(&wrong), format!("{CONNECT_PAGE}invalid_state"));
         assert!(
             wrong
                 .headers()
                 .get_all(header::SET_COOKIE)
                 .iter()
-                .all(|c| { !c.to_str().unwrap().starts_with("intent_session=") })
+                .all(|c| { !c.to_str().unwrap().starts_with("stackspan_session=") })
         );
     }
 
     #[tokio::test]
     async fn callback_reports_a_pending_org_approval() {
         let uri = "/github/setup?setup_action=request&state=abc";
-        let response = get(app(true), uri, Some("intent_gh_state=abc")).await;
+        let response = get(app(true), uri, Some("stackspan_gh_state=abc")).await;
         assert_eq!(
             location(&response),
             format!("{CONNECT_PAGE}pending_approval")
@@ -231,7 +381,7 @@ mod tests {
         let forged = get(
             app(true),
             "/github/templates",
-            Some("intent_session=abc.def"),
+            Some("stackspan_session=abc.def"),
         )
         .await;
         assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
@@ -240,7 +390,7 @@ mod tests {
         let other = SessionKey::new(&[9u8; 32]).unwrap();
         let session =
             OnboardingSession::new(1, 2, "octo/storefront".into(), "main".into(), "octo".into());
-        let cookie = format!("intent_session={}", other.encode(&session));
+        let cookie = format!("stackspan_session={}", other.encode(&session));
         let wrong_key = get(app(true), "/github/templates", Some(&cookie)).await;
         assert_eq!(wrong_key.status(), StatusCode::UNAUTHORIZED);
     }
@@ -260,7 +410,7 @@ mod tests {
                 "main".into(),
                 "octo".into(),
             ));
-        let both = format!("intent_session={stale}; {session}");
+        let both = format!("stackspan_session={stale}; {session}");
         let check = get(app.clone(), "/github/templates", Some(&both)).await;
         assert_eq!(check.status(), StatusCode::OK);
         assert_eq!(json_body(check).await["repository"], "octo/storefront");
@@ -270,7 +420,7 @@ mod tests {
 
     /// A mock GitHub where `octo` installed the app on `octo/storefront`
     /// (installation 42, repository 7), whose default branch has only
-    /// `intent.policy.yml`, and the app wired to it. Keep the server alive for
+    /// `stackspan.policy.yml`, and the app wired to it. Keep the server alive for
     /// the whole test: dropping it shuts the mock down.
     async fn mock_github() -> (wiremock::MockServer, axum::Router) {
         use serde_json::{Value, json};
@@ -314,7 +464,7 @@ mod tests {
             ),
             (
                 "GET",
-                "/repos/octo/storefront/contents/intent.policy.yml",
+                "/repos/octo/storefront/contents/stackspan.policy.yml",
                 200,
                 json!({ "type": "file" }),
             ),
@@ -328,10 +478,10 @@ mod tests {
         }
         // The raw file, for requests that ask for it.
         Mock::given(method("GET"))
-            .and(path("/repos/octo/storefront/contents/intent.policy.yml"))
+            .and(path("/repos/octo/storefront/contents/stackspan.policy.yml"))
             .and(header("accept", "application/vnd.github.raw+json"))
             .respond_with(ResponseTemplate::new(200).set_body_string(include_str!(
-                "../../../../templates/repository/intent.policy.yml"
+                "../../../../templates/repository/stackspan.policy.yml"
             )))
             .with_priority(1)
             .mount(&github)
@@ -347,7 +497,7 @@ mod tests {
         let response = get(
             app.clone(),
             "/github/setup?code=c&installation_id=42&setup_action=install&state=s",
-            Some("intent_gh_state=s"),
+            Some("stackspan_gh_state=s"),
         )
         .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -366,11 +516,11 @@ mod tests {
         assert!(
             cookies
                 .iter()
-                .any(|c| c.starts_with("intent_session=; Max-Age=0; Path=/github"))
+                .any(|c| c.starts_with("stackspan_session=; Max-Age=0; Path=/github"))
         );
         cookies
             .iter()
-            .find(|c| c.starts_with("intent_session=") && !c.contains("Max-Age=0"))
+            .find(|c| c.starts_with("stackspan_session=") && !c.contains("Max-Age=0"))
             .and_then(|c| c.split(';').next())
             .unwrap()
             .to_owned()
@@ -403,8 +553,8 @@ mod tests {
         assert_eq!(
             missing,
             [
-                ".github/workflows/intent-ci.yml",
-                ".github/workflows/intent-preview.yml"
+                ".github/workflows/stackspan-ci.yml",
+                ".github/workflows/stackspan-preview.yml"
             ]
         );
     }
@@ -432,7 +582,7 @@ mod tests {
             };
             Mock::given(method("POST"))
                 .and(path(
-                    "/repos/octo/app/actions/workflows/intent-ci.yml/dispatches",
+                    "/repos/octo/app/actions/workflows/stackspan-ci.yml/dispatches",
                 ))
                 .and(wiremock::matchers::body_partial_json(
                     json!({ "ref": "main", "inputs": inputs }),
@@ -449,7 +599,7 @@ mod tests {
         // still running the first time it's read, then fails.
         let workflow_run = |id: u64, status: &str, conclusion: Option<&str>| {
             json!({
-                "id": id, "event": "workflow_dispatch", "path": ".github/workflows/intent-ci.yml",
+                "id": id, "event": "workflow_dispatch", "path": ".github/workflows/stackspan-ci.yml",
                 "head_branch": "main", "head_sha": "c".repeat(40), "status": status,
                 "conclusion": conclusion, "run_attempt": 1,
                 "html_url": format!("https://github.com/octo/app/actions/runs/{id}"),
@@ -505,7 +655,7 @@ mod tests {
                     json!([{ "id": 9, "name": "build-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "digest": "sha256:feed", "size_in_bytes": 100, "expired": false }])
                 }
                 504 => {
-                    json!([{ "id": 77, "name": "intent-evidence-migration_compatibility-1", "digest": "sha256:ab", "size_in_bytes": 300, "expired": false }])
+                    json!([{ "id": 77, "name": "stackspan-evidence-migration_compatibility-1", "digest": "sha256:ab", "size_in_bytes": 300, "expired": false }])
                 }
                 _ => json!([]),
             };
@@ -524,7 +674,7 @@ mod tests {
             let mut out = std::io::Cursor::new(Vec::new());
             let mut zip = zip::ZipWriter::new(&mut out);
             zip.start_file(
-                "intent-evidence.json",
+                "stackspan-evidence.json",
                 zip::write::SimpleFileOptions::default(),
             )
             .unwrap();
@@ -541,7 +691,7 @@ mod tests {
             .mount(&github)
             .await;
         Mock::given(method("POST"))
-            .and(path("/repos/octo/app/actions/workflows/intent-ci.yml/dispatches"))
+            .and(path("/repos/octo/app/actions/workflows/stackspan-ci.yml/dispatches"))
             .and(wiremock::matchers::body_partial_json(json!({ "ref": "main", "inputs": {
                 "node_id": "data_migration_check", "fixture": "production_sample", "attempt": "1"
             } })))
@@ -800,7 +950,7 @@ mod tests {
             .unwrap();
         assert_eq!(build["evidence"]["artifacts"][0]["digest"], "sha256:feed");
         assert_eq!(build["evidence"]["workflow_sha"], "c".repeat(40));
-        // A delivery for a run Intent didn't start changes nothing.
+        // A delivery for a run Stackspan didn't start changes nothing.
         let stranger = deliver("wr-4", "workflow_run", finished(999), None).await;
         assert_eq!(json_body(stranger).await["status"], "ignored");
         // The scan fails: nothing after it can run, so the run stops.
@@ -926,7 +1076,7 @@ mod tests {
 
         let empty = json_body(get(app.clone(), uri, Some(&session)).await).await;
         assert_eq!(empty["target"], serde_json::Value::Null);
-        assert_eq!(empty["starter"]["branch"], "intent-preview");
+        assert_eq!(empty["starter"]["branch"], "stackspan-preview");
         assert_eq!(empty["default_branch"], "main");
 
         // The repository's default branch is refused, with the field named.
@@ -934,7 +1084,7 @@ mod tests {
             "region": "us-west-2",
             "amplify_app_id": "d1a2b3c4d5e6f7",
             "branch": "main",
-            "role_arn": "arn:aws:iam::123456789012:role/intent-preview",
+            "role_arn": "arn:aws:iam::123456789012:role/stackspan-preview",
             "health_path": "/api/health",
         });
         let refused = post(&app, uri, &session, json!({ "target": target })).await;
@@ -954,13 +1104,13 @@ mod tests {
                 .mount(&github)
                 .await;
         }
-        target["branch"] = json!("intent-preview");
+        target["branch"] = json!("stackspan-preview");
         let saved = post(&app, uri, &session, json!({ "target": target })).await;
         assert_eq!(saved.status(), StatusCode::OK);
         let saved = json_body(saved).await;
         assert_eq!(
             saved["target"]["preview_url"],
-            "https://intent-preview.d1a2b3c4d5e6f7.amplifyapp.com"
+            "https://stackspan-preview.d1a2b3c4d5e6f7.amplifyapp.com"
         );
         assert_eq!(saved["target"]["updated_by"], "octo-maintainer");
         assert_eq!(saved["variables"]["status"], "missing_permission");
@@ -977,8 +1127,8 @@ mod tests {
             .await;
         let variables = |region: &str| {
             json!({ "total_count": 2, "variables": [
-                { "name": "INTENT_AWS_REGION", "value": region },
-                { "name": "INTENT_AMPLIFY_APP_ID", "value": "d1a2b3c4d5e6f7" },
+                { "name": "STACKSPAN_AWS_REGION", "value": region },
+                { "name": "STACKSPAN_AMPLIFY_APP_ID", "value": "d1a2b3c4d5e6f7" },
             ]})
         };
         Mock::given(method("GET"))
@@ -995,7 +1145,7 @@ mod tests {
         assert_eq!(
             (&region["name"], &region["actual"], &region["matches"]),
             (
-                &json!("INTENT_AWS_REGION"),
+                &json!("STACKSPAN_AWS_REGION"),
                 &json!("us-east-1"),
                 &json!(false)
             )
@@ -1008,7 +1158,7 @@ mod tests {
             .mount(&github)
             .await;
         let loaded = json_body(get(app.clone(), uri, Some(&session)).await).await;
-        assert_eq!(loaded["target"]["branch"], "intent-preview");
+        assert_eq!(loaded["target"]["branch"], "stackspan-preview");
         assert_eq!(loaded["target"]["valid"], true);
         let statuses = loaded["variables"]["variables"].as_array().unwrap();
         assert_eq!(statuses.iter().filter(|v| v["matches"] == true).count(), 2);

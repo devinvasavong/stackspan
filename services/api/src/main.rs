@@ -1,4 +1,4 @@
-//! Intent HTTP API. One axum router, two ways to run it:
+//! Stackspan HTTP API. One axum router, two ways to run it:
 //! - On AWS Lambda (behind API Gateway) when `AWS_LAMBDA_RUNTIME_API` is set.
 //! - As a plain local server on http://localhost:8787 otherwise (`PORT` to change).
 //!
@@ -20,8 +20,8 @@ mod webhook;
 use std::sync::Arc;
 
 use axum::http::HeaderValue;
-use intent_github::{GitHubAppConfig, GitHubClient};
 use session::SessionKey;
+use stackspan_github::{GitHubAppConfig, GitHubClient};
 use store::Store;
 
 /// Shared by every request. Cloning an `AppState` only bumps a reference count.
@@ -114,8 +114,8 @@ async fn main() -> Result<(), lambda_http::Error> {
     }));
 
     // The same binary is the queue's worker (see queue.rs): Terraform deploys
-    // it twice, once with INTENT_ROLE=worker behind the SQS event source.
-    if on_lambda && std::env::var("INTENT_ROLE").as_deref() == Ok("worker") {
+    // it twice, once with STACKSPAN_ROLE=worker behind the SQS event source.
+    if on_lambda && std::env::var("STACKSPAN_ROLE").as_deref() == Ok("worker") {
         use lambda_http::{LambdaEvent, lambda_runtime, service_fn};
         let handler = service_fn(
             move |event: LambdaEvent<aws_lambda_events::event::sqs::SqsEvent>| {
@@ -133,7 +133,7 @@ async fn main() -> Result<(), lambda_http::Error> {
         let port = std::env::var("PORT").unwrap_or_else(|_| "8787".into());
         let address = format!("127.0.0.1:{port}");
         let listener = tokio::net::TcpListener::bind(&address).await?;
-        println!("intent-api listening on http://{address}");
+        println!("stackspan-api listening on http://{address}");
         axum::serve(listener, app).await?;
         Ok(())
     }

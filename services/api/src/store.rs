@@ -1,4 +1,4 @@
-//! Intent's saved state for each repository:
+//! Stackspan's saved state for each repository:
 //! - release policy versions (FR-04: immutable, numbered versions);
 //! - the preview target (onboarding step 4, FR-12).
 //!
@@ -17,14 +17,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::types::AttributeValue;
-use intent_core::preview_target::{PreviewTarget, PreviewTargetInput};
-use intent_core::release_policy::{PolicyDocument, ValidatedPolicy};
 use serde::{Deserialize, Serialize};
+use stackspan_core::preview_target::{PreviewTarget, PreviewTargetInput};
+use stackspan_core::release_policy::{PolicyDocument, ValidatedPolicy};
 
 use crate::webhook::PullRequestEvent;
-use intent_core::change_analysis::ChangeAnalysis;
-use intent_core::dispatch::Job;
-use intent_core::plan::CompiledPlan;
+use stackspan_core::change_analysis::ChangeAnalysis;
+use stackspan_core::dispatch::Job;
+use stackspan_core::plan::CompiledPlan;
 
 /// One saved version. Never changed after it is created.
 ///
@@ -283,12 +283,29 @@ pub struct StoredRun {
     pub collect_error: Option<String>,
     /// Every plan revision after the first, and why (FR-09).
     #[serde(default)]
-    pub revisions: Vec<intent_core::replan::Revision>,
+    pub revisions: Vec<stackspan_core::replan::Revision>,
+    /// Who is dispatching, while `Dispatching` (see dispatcher.rs).
+    #[serde(default)]
+    pub dispatch_claim: Option<DispatchClaim>,
     /// Bumped by every `transition`, which saves only if nobody else saved
     /// in between: a run can return to the same status (executing →
     /// dispatching → executing), so the status alone can't detect that.
     #[serde(default)]
     pub version: u64,
+}
+
+/// A dispatch in progress. Only the claim's holder may finish it; a claim
+/// older than `dispatcher::CLAIM_LEASE_SECONDS` belongs to a dispatch that
+/// died, and the next dispatch takes over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchClaim {
+    pub id: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    /// Set when this claim took over a dead one: GitHub may already be
+    /// running some of the checks that dispatch started.
+    #[serde(default)]
+    pub recovers: bool,
 }
 
 impl StoredRun {
@@ -315,6 +332,7 @@ impl StoredRun {
             dispatch_error: None,
             collect_error: None,
             revisions: Vec::new(),
+            dispatch_claim: None,
             version: 0,
         }
     }
@@ -1477,7 +1495,7 @@ mod tests {
         assert!(is_run_id(&first_head.run_id));
         assert!(!is_run_id("../RUN#x") && !is_run_id("0000000000000-ABCDEF0"));
         // An analysis lands on the current run, never on a superseded one.
-        let analysis = intent_core::change_analysis::analyze(&[], 0);
+        let analysis = stackspan_core::change_analysis::analyze(&[], 0);
         let done = store
             .finish_analysis(repo, &second_head.run_id, Ok(analysis.clone()))
             .await
@@ -1512,9 +1530,9 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let starter = intent_core::release_policy::PolicyDocument::starter();
-        let plan = intent_core::plan::compile(
-            &intent_core::plan::PlanContext {
+        let starter = stackspan_core::release_policy::PolicyDocument::starter();
+        let plan = stackspan_core::plan::compile(
+            &stackspan_core::plan::PlanContext {
                 policy: &starter,
                 policy_version: None,
                 triggered: &[],
@@ -1621,10 +1639,11 @@ mod tests {
         // The preview target: none, then saved, then replaced.
         assert_eq!(store.preview_target(repo).await.unwrap(), None);
         let target = |branch: &str| {
-            let mut input = intent_core::preview_target::PreviewTargetInput::starter("us-west-2");
+            let mut input =
+                stackspan_core::preview_target::PreviewTargetInput::starter("us-west-2");
             input.amplify_app_id = "d1a2b3c4d5e6f7".into();
             input.branch = branch.into();
-            input.role_arn = "arn:aws:iam::123456789012:role/intent-preview".into();
+            input.role_arn = "arn:aws:iam::123456789012:role/stackspan-preview".into();
             input.validate("main").target.unwrap()
         };
         store
@@ -1677,7 +1696,7 @@ mod tests {
     /// wrapper the API uses locally:
     ///
     /// ```sh
-    /// ./scripts/with-local-aws.sh env DYNAMODB_TEST=1 cargo test -p intent-api dynamodb
+    /// ./scripts/with-local-aws.sh env DYNAMODB_TEST=1 cargo test -p stackspan-api dynamodb
     /// ```
     ///
     /// Skipped otherwise, so `cargo test` needs no Docker. It refuses to run
@@ -1692,7 +1711,7 @@ mod tests {
         assert!(is_loopback(&endpoint), "not a local endpoint: {endpoint:?}");
         let config = aws_config::load_from_env().await;
         let client = Client::new(&config);
-        let table = format!("intent-test-{}", now());
+        let table = format!("stackspan-test-{}", now());
         let dynamo = DynamoStore::local(client.clone(), table.clone());
         dynamo.ensure_table().await.unwrap();
         dynamo.ensure_table().await.unwrap();

@@ -134,19 +134,19 @@ function LiveEditor({ session, listing }: { session: Session; listing: PolicyLis
     </p>
   ) : file?.status === "found" ? (
     <p className="muted" id="policy-source">
-      Starting from <code>intent.policy.yml</code> on {session.default_branch}. Nothing is saved until you save version 1.
+      Starting from <code>stackspan.policy.yml</code> on {session.default_branch}. Nothing is saved until you save version 1.
     </p>
   ) : file?.status === "invalid" ? (
-    <Notice compact tone="warning" id="policy-source" title={`intent.policy.yml on ${session.default_branch} isn't a valid policy`}>
+    <Notice compact tone="warning" id="policy-source" title={`stackspan.policy.yml on ${session.default_branch} isn't a valid policy`}>
       {file.message} Starting from the recommended policy instead.
     </Notice>
   ) : file?.status === "unavailable" ? (
-    <Notice compact tone="warning" id="policy-source" title="Couldn't read intent.policy.yml">
+    <Notice compact tone="warning" id="policy-source" title="Couldn't read stackspan.policy.yml">
       {file.message} Starting from the recommended policy instead.
     </Notice>
   ) : (
     <p className="muted" id="policy-source">
-      {file?.status === "missing" ? `No intent.policy.yml on ${session.default_branch}. ` : ""}Starting from the recommended policy.
+      {file?.status === "missing" ? `No stackspan.policy.yml on ${session.default_branch}. ` : ""}Starting from the recommended policy.
     </p>
   );
 

@@ -160,7 +160,7 @@ export function EmulatorExplorer() {
             <h2 id="emulator-connect-title">Emulator is not connected</h2>
             <p>{snapshotError}</p>
             <p className="emulator-command-hint">
-              Start the emulator, then run <code>./scripts/with-local-aws.sh cargo run -p intent-api</code> from the project root.
+              Start the emulator, then run <code>./scripts/with-local-aws.sh cargo run -p stackspan-api</code> from the project root.
             </p>
           </div>
           <button className="button button-secondary" type="button" onClick={() => void loadSnapshot(undefined, true)}>

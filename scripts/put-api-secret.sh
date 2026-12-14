@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts the Intent API's secret settings into the AWS Secrets Manager secret
+# Puts the Stackspan API's secret settings into the AWS Secrets Manager secret
 # that Terraform created (output `api_secret_arn`).
 #
 # Values are read from services/api/.env and the GitHub App's .pem file and

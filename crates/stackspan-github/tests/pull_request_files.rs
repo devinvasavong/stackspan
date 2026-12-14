@@ -1,15 +1,15 @@
 //! Change analysis input against a mock GitHub: a pull-requests-only token
 //! and the changed files, paged and capped.
 
-use intent_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, Secret};
 use serde_json::json;
+use stackspan_github::{AppPrivateKey, GitHubAppConfig, GitHubClient, Secret};
 use url::Url;
 use wiremock::matchers::{body_partial_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config() -> GitHubAppConfig {
     GitHubAppConfig {
-        app_slug: "intent-dev".into(),
+        app_slug: "stackspan-dev".into(),
         client_id: "Iv1.test".into(),
         client_secret: Secret::new("test-secret"),
         private_key: AppPrivateKey::from_pem(include_bytes!("fixtures/test-app-key.pem")).unwrap(),
@@ -88,7 +88,7 @@ async fn dispatches_on_the_given_ref_and_reads_the_run() {
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/repos/octo/app/actions/workflows/intent-ci.yml/dispatches"))
+        .and(path("/repos/octo/app/actions/workflows/stackspan-ci.yml/dispatches"))
         .and(body_partial_json(json!({ "ref": "main", "inputs": { "tool": "build" }, "return_run_details": true })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "workflow_run_id": 99, "run_url": "u", "html_url": "https://github.com/octo/app/actions/runs/99"
@@ -101,16 +101,16 @@ async fn dispatches_on_the_given_ref_and_reads_the_run() {
     let token = github.actions_token(&config(), 42, 7).await.unwrap();
     let inputs = std::collections::BTreeMap::from([("tool", "build".to_string())]);
     let run = github
-        .dispatch_workflow(&token, "octo/app", "intent-ci.yml", "main", &inputs)
+        .dispatch_workflow(&token, "octo/app", "stackspan-ci.yml", "main", &inputs)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(run.workflow_run_id, 99);
     for (file, git_ref) in [
         ("../x.yml", "main"),
-        ("intent-ci.yml", "../../etc"),
+        ("stackspan-ci.yml", "../../etc"),
         ("ci.sh", "main"),
-        ("intent-ci.yml", "a b"),
+        ("stackspan-ci.yml", "a b"),
     ] {
         assert!(
             github
@@ -133,10 +133,10 @@ async fn reads_a_workflow_run_and_its_artifacts() {
     Mock::given(method("GET"))
         .and(path("/repos/octo/app/actions/runs/99"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 99, "event": "workflow_dispatch", "path": ".github/workflows/intent-ci.yml",
+            "id": 99, "event": "workflow_dispatch", "path": ".github/workflows/stackspan-ci.yml",
             "head_branch": "main", "head_sha": "f00d", "status": "completed", "conclusion": "success",
             "run_attempt": 1, "html_url": "https://github.com/octo/app/actions/runs/99",
-            "repository": { "id": 7, "full_name": "octo/app" }, "name": "Intent CI"
+            "repository": { "id": 7, "full_name": "octo/app" }, "name": "Stackspan CI"
         })))
         .mount(&server)
         .await;
@@ -192,7 +192,7 @@ async fn reads_one_capped_file_from_an_artifact() {
         .and(path("/repos/octo/app/actions/artifacts/5/zip"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_bytes(zipped("intent-evidence.json", br#"{"schema":1}"#)),
+                .set_body_bytes(zipped("stackspan-evidence.json", br#"{"schema":1}"#)),
         )
         .mount(&server)
         .await;
@@ -200,7 +200,7 @@ async fn reads_one_capped_file_from_an_artifact() {
         .and(path("/repos/octo/app/actions/artifacts/6/zip"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_bytes(zipped("intent-evidence.json", &vec![b' '; 5000])),
+                .set_body_bytes(zipped("stackspan-evidence.json", &vec![b' '; 5000])),
         )
         .mount(&server)
         .await;
@@ -208,7 +208,7 @@ async fn reads_one_capped_file_from_an_artifact() {
     let github = client(&server);
     let token = github.actions_token(&config(), 42, 7).await.unwrap();
     let file = github
-        .artifact_file(&token, "octo/app", 5, "intent-evidence.json", 4096)
+        .artifact_file(&token, "octo/app", 5, "stackspan-evidence.json", 4096)
         .await
         .unwrap();
     assert_eq!(file, br#"{"schema":1}"#);
@@ -221,7 +221,7 @@ async fn reads_one_capped_file_from_an_artifact() {
     // Compresses below the cap, but unpacks past it.
     assert!(
         github
-            .artifact_file(&token, "octo/app", 6, "intent-evidence.json", 4096)
+            .artifact_file(&token, "octo/app", 6, "stackspan-evidence.json", 4096)
             .await
             .is_err()
     );

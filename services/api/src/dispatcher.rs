@@ -1,22 +1,46 @@
 //! Job dispatch (PRD FR-07): starts a planned run's ready nodes as GitHub
 //! Actions workflow runs on the default branch, pinned to the run's commit.
 //!
-//! A run is claimed (`Dispatching`) with a conditional write before anything
-//! is sent, so a webhook retry and a button press can't both dispatch it.
+//! A run is claimed (`Dispatching`, with a claim id and time) by a
+//! conditional write before anything is sent, so a webhook retry and a button
+//! press can't both dispatch it, and only the claim's holder saves the result.
+//!
+//! If the dispatcher dies between the claim and the save (a Lambda timeout, a
+//! crash), the run would stay `Dispatching` with no record of what started.
+//! A claim older than `CLAIM_LEASE_SECONDS` can't still be in progress, so
+//! the next dispatch (the queue's retry, or the run page's button) takes it
+//! over. Before starting a node it asks GitHub whether that node's workflow
+//! run already exists, by the title Stackspan's workflows give themselves
+//! (`… <run>/<node> #<attempt>`), and records it instead of starting it twice.
 
-use intent_core::dispatch::{Job, JobStatus, latest, next_attempt, ready, request};
-use intent_github::GitHubError;
+use std::collections::HashMap;
 
-use crate::AppState;
-use crate::store::{RunState, StoreError, StoredRun, Transition};
+use stackspan_core::dispatch::{Job, JobStatus, latest, next_attempt, ready, request};
+use stackspan_github::{GitHubError, InstallationToken, ListedRun};
+
+use crate::store::{DispatchClaim, RunState, StoreError, StoredRun, Transition};
+use crate::{AppState, GitHub};
+
+/// The API answers within 30 seconds and the worker stops at 120: a claim
+/// this old belongs to a dispatch that is no longer running.
+pub const CLAIM_LEASE_SECONDS: u64 = 300;
 
 /// States a dispatch may start from. `Executing` lets later stages start as
-/// results arrive (FR-08).
-const DISPATCHABLE: &[RunState] = &[
+/// results arrive (FR-08); `Dispatching` only once its claim is stale.
+const CLAIMABLE: &[RunState] = &[
     RunState::Planned,
     RunState::DispatchFailed,
     RunState::Executing,
+    RunState::Dispatching,
 ];
+
+/// Whether a `Dispatching` run's claim has outlived any dispatcher. A run
+/// left `Dispatching` by a version that didn't record claims counts as stale.
+pub fn claim_is_stale(run: &StoredRun, now: u64) -> bool {
+    run.dispatch_claim
+        .as_ref()
+        .is_none_or(|claim| now.saturating_sub(claim.at) >= CLAIM_LEASE_SECONDS)
+}
 
 /// Dispatches every ready node of the run. `installation_id` overrides the
 /// run's own (a session's is fresh after a reconnect). Returns the run as
@@ -27,19 +51,38 @@ pub async fn dispatch_ready(
     run_id: &str,
     installation_id: Option<u64>,
 ) -> Result<Option<StoredRun>, StoreError> {
-    // Only a plan that fits its limits may start anything.
+    // Only a plan that fits its limits may start anything, and a run another
+    // dispatch holds only once that claim is stale.
+    let claim_id = new_claim_id();
+    let at = now();
     let claim = state
         .store
-        .transition(repository_id, run_id, DISPATCHABLE, &|run| {
+        .transition(repository_id, run_id, CLAIMABLE, &|run| {
+            let taking_over = run.status == RunState::Dispatching;
+            if taking_over && !claim_is_stale(run, at) {
+                return;
+            }
             if run.plan.as_ref().is_some_and(|p| p.within_limits) {
                 run.status = RunState::Dispatching;
+                run.dispatch_claim = Some(DispatchClaim {
+                    id: claim_id.clone(),
+                    at,
+                    recovers: taking_over,
+                });
             }
         })
         .await?;
+    let ours = |run: &StoredRun| {
+        run.status == RunState::Dispatching
+            && run
+                .dispatch_claim
+                .as_ref()
+                .is_some_and(|c| c.id == claim_id)
+    };
     let run = match claim {
         Transition::Missing => return Ok(None),
         Transition::Unchanged(run) => return Ok(Some(run)),
-        Transition::Changed(run) if run.status != RunState::Dispatching => return Ok(Some(run)),
+        Transition::Changed(run) if !ours(&run) => return Ok(Some(run)),
         Transition::Changed(run) => run,
     };
 
@@ -52,6 +95,12 @@ pub async fn dispatch_ready(
             run_id,
             &[RunState::Dispatching],
             &move |run| {
+                // Someone took over a claim we held too long: theirs is the
+                // record now, and they found what we started.
+                if run.dispatch_claim.as_ref().is_none_or(|c| c.id != claim_id) {
+                    return;
+                }
+                run.dispatch_claim = None;
                 run.jobs = jobs.clone();
                 match &outcome {
                     Ok(()) => {
@@ -95,17 +144,56 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
     // say which ones before starting it, rather than after it fails.
     let needs_preview = nodes
         .iter()
-        .any(|n| intent_core::dispatch::workflow_for(&n.id) == Some("intent-preview.yml"));
+        .any(|n| stackspan_core::dispatch::workflow_for(&n.id) == Some("stackspan-preview.yml"));
     let preview = if needs_preview {
         preview_ready(state, run, installation_id).await
     } else {
         Ok(())
     };
+    let recovering = run.dispatch_claim.as_ref().is_some_and(|c| c.recovers);
+    let mut listed = HashMap::new();
     for node in nodes {
         let attempt = next_attempt(&jobs, &node.id);
+        let workflow = stackspan_core::dispatch::workflow_for(&node.id).unwrap_or_default();
+        if recovering && let (Some(github), Ok(token)) = (&state.github, &token) {
+            let found =
+                already_started(&mut listed, github, token, run, workflow, &node.id, attempt).await;
+            match found {
+                Ok(None) => {}
+                Ok(Some(started)) => {
+                    jobs.push(Job {
+                        node_id: node.id.clone(),
+                        attempt,
+                        workflow: workflow.to_string(),
+                        status: JobStatus::Dispatched,
+                        workflow_run_id: Some(started.id),
+                        html_url: Some(started.html_url),
+                        dispatched_at: now(),
+                        error: None,
+                        evidence: None,
+                    });
+                    continue;
+                }
+                // Starting it now could run it twice: leave it for a person.
+                Err(message) => {
+                    jobs.push(Job {
+                        node_id: node.id.clone(),
+                        attempt,
+                        workflow: workflow.to_string(),
+                        status: JobStatus::DispatchFailed,
+                        workflow_run_id: None,
+                        html_url: None,
+                        dispatched_at: now(),
+                        error: Some(message),
+                        evidence: None,
+                    });
+                    continue;
+                }
+            }
+        }
         let started = async {
             let request = request(&node, &run.id, &run.head_sha, attempt)?;
-            if request.workflow == "intent-preview.yml" {
+            if request.workflow == "stackspan-preview.yml" {
                 preview.clone()?;
             }
             let token = token.as_ref().map_err(Clone::clone)?;
@@ -124,7 +212,7 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
             Ok::<_, String>((request.workflow, dispatched))
         }
         .await;
-        let workflow = intent_core::dispatch::workflow_for(&node.id)
+        let workflow = stackspan_core::dispatch::workflow_for(&node.id)
             .unwrap_or_default()
             .to_string();
         jobs.push(match started {
@@ -153,6 +241,47 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
         });
     }
     jobs
+}
+
+/// The workflow run a dead dispatch already started for this node and
+/// attempt, found by its title. Each workflow file's list is read once.
+async fn already_started(
+    listed: &mut HashMap<String, Result<Vec<ListedRun>, String>>,
+    github: &GitHub,
+    token: &InstallationToken,
+    run: &StoredRun,
+    workflow: &str,
+    node_id: &str,
+    attempt: u32,
+) -> Result<Option<ListedRun>, String> {
+    if !listed.contains_key(workflow) {
+        let runs = github
+            .client
+            .dispatched_runs(token, &run.repository, workflow, &run.base_ref)
+            .await
+            .map_err(|err| {
+                format!(
+                    "A dispatch stopped partway, and GitHub couldn't say whether this check had started ({}). Check the repository's Actions tab, then dispatch again.",
+                    explain(&err)
+                )
+            });
+        listed.insert(workflow.to_string(), runs);
+    }
+    let title = format!("{}/{} #{}", run.id, node_id, attempt);
+    match &listed[workflow] {
+        Ok(runs) => Ok(runs
+            .iter()
+            .find(|r| r.display_title.ends_with(&title))
+            .cloned()),
+        Err(message) => Err(message.clone()),
+    }
+}
+
+/// A random claim id: 16 hex characters.
+fn new_claim_id() -> String {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).expect("the OS provides randomness");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether the repository is set up for the preview workflow: a saved, valid
@@ -228,10 +357,10 @@ fn explain(err: &GitHubError) -> String {
             "The GitHub App can't start workflows yet. In the app's settings, under Permissions → Repository, set Actions to Read and write, then accept the new permission on the installation.".into()
         }
         GitHubError::Api { status: 404, endpoint } if endpoint.contains("dispatches") => {
-            "The workflow isn't on the default branch. Add intent-ci.yml and intent-preview.yml (step 2), then dispatch again.".into()
+            "The workflow isn't on the default branch. Add stackspan-ci.yml and stackspan-preview.yml (step 2), then dispatch again.".into()
         }
         GitHubError::Api { status: 422, endpoint } if endpoint.contains("dispatches") => {
-            "GitHub refused the workflow inputs. Make sure the workflow files match Intent's templates.".into()
+            "GitHub refused the workflow inputs. Make sure the workflow files match Stackspan's templates.".into()
         }
         other => {
             eprintln!("dispatch: {other}");

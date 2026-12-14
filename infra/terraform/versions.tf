@@ -14,7 +14,7 @@ provider "aws" {
 
   default_tags {
     tags = {
-      Project     = "Intent"
+      Project     = "Stackspan"
       Environment = "hackathon"
       ManagedBy   = "Terraform"
     }

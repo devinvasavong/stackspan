@@ -10,7 +10,7 @@ export type Session = {
   expires_at: number;
 };
 
-/** `intent_core::release_policy::PolicyDocument`. */
+/** `stackspan_core::release_policy::PolicyDocument`. */
 export type PolicyDocument = {
   version: number;
   release: {
@@ -47,7 +47,7 @@ export type PolicyListing = {
   };
 };
 
-/** `intent_core::onboarding::TemplateReport`, or why the check couldn't run. */
+/** `stackspan_core::onboarding::TemplateReport`, or why the check couldn't run. */
 export type TemplateCheck =
   | {
       status: "checked";
@@ -57,7 +57,7 @@ export type TemplateCheck =
     }
   | { status: "unavailable"; message: string };
 
-/** `intent_core::preview_target::PreviewTargetInput`: what the step 4 form edits. */
+/** `stackspan_core::preview_target::PreviewTargetInput`: what the step 4 form edits. */
 export type PreviewTargetInput = {
   region: string;
   amplify_app_id: string;
@@ -122,7 +122,9 @@ export type LiveRun = {
   dispatch_error: string | null;
   /** Why the latest read of results from GitHub didn't work. */
   collect_error: string | null;
-  /** Plan changes made from check results (`intent_core::replan::Revision`). */
+  /** While dispatching: who holds the run, and since when (seconds since 1970). */
+  dispatch_claim?: { id: string; at: number; recovers: boolean } | null;
+  /** Plan changes made from check results (`stackspan_core::replan::Revision`). */
   revisions?: Revision[];
 };
 
@@ -150,7 +152,7 @@ export type RunStatus =
   | "checks_failed"
   | "superseded";
 
-/** `intent_core::dispatch::Job`: one dispatch of a plan node's workflow. */
+/** `stackspan_core::dispatch::Job`: one dispatch of a plan node's workflow. */
 export type Job = {
   node_id: string;
   attempt: number;
@@ -161,7 +163,7 @@ export type Job = {
   /** Seconds since 1970. */
   dispatched_at: number;
   error: string | null;
-  /** GitHub's result, once collected (`intent_core::results::Evidence`). */
+  /** GitHub's result, once collected (`stackspan_core::results::Evidence`). */
   evidence: {
     conclusion: string | null;
     workflow_sha: string;
@@ -173,7 +175,7 @@ export type Job = {
   } | null;
 };
 
-/** `intent_core::plan::CompiledPlan`: what may run, after the compiler. */
+/** `stackspan_core::plan::CompiledPlan`: what may run, after the compiler. */
 export type CompiledPlan = {
   revision: number;
   policy_version: number | null;
@@ -190,7 +192,7 @@ export type CompiledPlan = {
   within_limits: boolean;
 };
 
-/** `intent_core::change_analysis::ChangeAnalysis`. */
+/** `stackspan_core::change_analysis::ChangeAnalysis`. */
 export type ChangeAnalysis = {
   total_files: number;
   additions: number;
@@ -234,7 +236,7 @@ async function call<T>(path: string, init?: { method: "POST"; body: unknown }): 
       cache: "no-store",
     });
   } catch {
-    return { ok: false, status: 0, data: { error: "unreachable", message: "The Intent API is not reachable. Is it running?" } };
+    return { ok: false, status: 0, data: { error: "unreachable", message: "The Stackspan API is not reachable. Is it running?" } };
   }
   const data = await response.json().catch(() => ({ error: "invalid_response", message: "The API sent an unexpected response." }));
   return response.ok ? { ok: true, status: response.status, data: data as T } : { ok: false, status: response.status, data: data as ApiError };

@@ -4,7 +4,7 @@
 //! On Lambda an instance can freeze as soon as the response is sent, so work
 //! started with `tokio::spawn` may stop partway. Deployed, the API puts each
 //! task on an SQS FIFO queue instead, and the worker (the same binary, started
-//! with `INTENT_ROLE=worker`) runs it. Locally and in tests, with no queue
+//! with `STACKSPAN_ROLE=worker`) runs it. Locally and in tests, with no queue
 //! configured, tasks run in this process after the response, as before.
 //!
 //! Every task is a step of the run's state machine that does nothing when the
@@ -86,9 +86,9 @@ pub enum Queue {
 }
 
 impl Queue {
-    /// `INTENT_QUEUE_URL` names the queue; without it, tasks run in process.
+    /// `STACKSPAN_QUEUE_URL` names the queue; without it, tasks run in process.
     pub async fn from_env(on_lambda: bool) -> Self {
-        match std::env::var("INTENT_QUEUE_URL")
+        match std::env::var("STACKSPAN_QUEUE_URL")
             .ok()
             .filter(|u| !u.is_empty())
         {
@@ -103,10 +103,10 @@ impl Queue {
             None => {
                 if on_lambda {
                     eprintln!(
-                        "background work: in process. Set INTENT_QUEUE_URL: on Lambda this work can stop when the response is sent"
+                        "background work: in process. Set STACKSPAN_QUEUE_URL: on Lambda this work can stop when the response is sent"
                     );
                 } else {
-                    println!("background work: in process (set INTENT_QUEUE_URL to use SQS)");
+                    println!("background work: in process (set STACKSPAN_QUEUE_URL to use SQS)");
                 }
                 Queue::InProcess
             }
@@ -237,7 +237,7 @@ mod tests {
             ))
             .endpoint_url(server.uri())
             .build();
-        let url = format!("{}/123456789012/intent-work.fifo", server.uri());
+        let url = format!("{}/123456789012/stackspan-work.fifo", server.uri());
         let state = state(Queue::Sqs {
             client: aws_sdk_sqs::Client::from_conf(config),
             url: url.clone(),

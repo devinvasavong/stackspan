@@ -346,7 +346,7 @@ mod tests {
         let files = [
             renamed,
             binary,
-            file(".github/workflows/intent-ci.yml", "modified"),
+            file(".github/workflows/stackspan-ci.yml", "modified"),
             file("migrations/0002.sql", "removed"),
         ];
         let analysis = analyze(&files, 450);
@@ -364,7 +364,10 @@ mod tests {
             analysis.triggered().len(),
             crate::release_policy::CONDITIONS.len()
         );
-        assert!(text.contains(".github/workflows/intent-ci.yml"), "{text}");
+        assert!(
+            text.contains(".github/workflows/stackspan-ci.yml"),
+            "{text}"
+        );
         assert!(text.contains("migration was deleted"), "{text}");
         assert!(
             text.contains("1 modified file had no line changes"),

@@ -53,7 +53,7 @@ impl GitHubClient {
         let mut headers = HeaderMap::new();
         headers.insert(
             USER_AGENT,
-            HeaderValue::from_static("intent-release-control"),
+            HeaderValue::from_static("stackspan-release-control"),
         );
         headers.insert(
             ACCEPT,
@@ -293,21 +293,7 @@ impl GitHubClient {
         inputs: &std::collections::BTreeMap<&str, String>,
     ) -> Result<Option<DispatchedRun>, GitHubError> {
         let (owner, name) = split_full_name(full_name)?;
-        let file_ok = workflow.ends_with(".yml")
-            && workflow.len() <= 64
-            && workflow
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
-        let ref_ok = !git_ref.is_empty()
-            && !git_ref.contains("..")
-            && git_ref
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'));
-        if !file_ok || !ref_ok {
-            return Err(GitHubError::InvalidRepositoryName(format!(
-                "{workflow}@{git_ref}"
-            )));
-        }
+        check_workflow_and_ref(workflow, git_ref)?;
         let path = format!("repos/{owner}/{name}/actions/workflows/{workflow}/dispatches");
         let url = self.api_base.join(&path).expect("valid path");
         let response = self
@@ -330,6 +316,45 @@ impl GitHubClient {
         Ok(response.json::<DispatchedRun>().await.ok())
     }
 
+    /// The newest `workflow_dispatch` runs of one workflow file on one branch
+    /// (at most 100), with their titles: a dispatch that died before saving
+    /// what it started finds those runs again by title. Needs Actions: read.
+    pub async fn dispatched_runs(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<ListedRun>, GitHubError> {
+        #[derive(Deserialize)]
+        struct Page {
+            workflow_runs: Vec<ListedRun>,
+        }
+
+        let (owner, name) = split_full_name(full_name)?;
+        check_workflow_and_ref(workflow, branch)?;
+        let path = format!("repos/{owner}/{name}/actions/workflows/{workflow}/runs");
+        let mut url = self.api_base.join(&path).expect("valid path");
+        url.query_pairs_mut()
+            .append_pair("event", "workflow_dispatch")
+            .append_pair("branch", branch)
+            .append_pair("per_page", "100");
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(token.0.expose())
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(GitHubError::Api {
+                status: status.as_u16(),
+                endpoint: path,
+            });
+        }
+        Ok(response.json::<Page>().await?.workflow_runs)
+    }
+
     /// One workflow run (FR-08). Needs Actions: read.
     pub async fn workflow_run(
         &self,
@@ -348,7 +373,7 @@ impl GitHubClient {
     }
 
     /// A workflow run's artifacts: names, ids and the digests GitHub computed.
-    /// The first 100 are plenty for Intent's workflows, which upload two.
+    /// The first 100 are plenty for Stackspan's workflows, which upload two.
     pub async fn workflow_run_artifacts(
         &self,
         token: &InstallationToken,
@@ -642,6 +667,27 @@ impl GitHubClient {
     }
 }
 
+/// A workflow file name and a branch that can't change the request path.
+fn check_workflow_and_ref(workflow: &str, git_ref: &str) -> Result<(), GitHubError> {
+    let file_ok = workflow.ends_with(".yml")
+        && workflow.len() <= 64
+        && workflow
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
+    let ref_ok = !git_ref.is_empty()
+        && !git_ref.contains("..")
+        && git_ref
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'));
+    if file_ok && ref_ok {
+        Ok(())
+    } else {
+        Err(GitHubError::InvalidRepositoryName(format!(
+            "{workflow}@{git_ref}"
+        )))
+    }
+}
+
 /// `owner/name`, refusing anything that could change the request path.
 fn split_full_name(full_name: &str) -> Result<(&str, &str), GitHubError> {
     let (owner, name) = full_name
@@ -674,7 +720,7 @@ pub struct PullRequestFiles {
     pub files: Vec<PullRequestFile>,
 }
 
-/// `GET /repos/{owner}/{repo}/actions/runs/{id}`, the fields Intent judges.
+/// `GET /repos/{owner}/{repo}/actions/runs/{id}`, the fields Stackspan judges.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct WorkflowRun {
     pub id: u64,
@@ -710,6 +756,17 @@ pub struct WorkflowArtifact {
     pub size_in_bytes: u64,
     #[serde(default)]
     pub expired: bool,
+}
+
+/// One entry of a workflow's run list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ListedRun {
+    pub id: u64,
+    pub html_url: String,
+    /// The run's `run-name`, which Stackspan's workflows set to
+    /// `… <stackspan run>/<node> #<attempt>`.
+    #[serde(default)]
+    pub display_title: String,
 }
 
 /// GitHub's answer to a dispatch with `return_run_details`.

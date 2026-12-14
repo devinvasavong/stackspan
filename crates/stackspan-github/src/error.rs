@@ -27,7 +27,7 @@ pub enum GitHubError {
     #[error("GitHub returned {status} for {endpoint}")]
     Api { status: u16, endpoint: String },
 
-    #[error("{0} is larger than Intent reads")]
+    #[error("{0} is larger than Stackspan reads")]
     FileTooLarge(String),
 
     #[error("{0} is not UTF-8 text")]

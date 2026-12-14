@@ -20,19 +20,19 @@ const RESULTS: Record<string, { tone: NoticeTone; title: string; body: ReactNode
   all_repositories: {
     tone: "warning",
     title: "Select exactly one repository",
-    body: "The app was installed on all of your repositories. Intent works on one at a time: on GitHub, choose “Only select repositories” and pick one.",
+    body: "The app was installed on all of your repositories. Stackspan works on one at a time: on GitHub, choose “Only select repositories” and pick one.",
     action: "configure",
   },
   multiple_repositories: {
     tone: "warning",
     title: "Select exactly one repository",
-    body: "More than one repository is selected. On GitHub, leave only the repository Intent should release.",
+    body: "More than one repository is selected. On GitHub, leave only the repository Stackspan should release.",
     action: "configure",
   },
   no_repository: {
     tone: "warning",
     title: "No repository selected",
-    body: "The app is installed but can't see any repository. On GitHub, pick the one Intent should release.",
+    body: "The app is installed but can't see any repository. On GitHub, pick the one Stackspan should release.",
     action: "configure",
   },
   pending_approval: {
@@ -188,7 +188,7 @@ export function ConnectSteps({ result }: { result?: string }) {
       }
     : {
         title: "Install the GitHub App",
-        body: "Select exactly one repository. Intent requests read, workflow dispatch and checks permissions.",
+        body: "Select exactly one repository. Stackspan requests read, workflow dispatch and checks permissions.",
         state: load.kind === "loading" ? "waiting" : "current",
         action:
           load.kind === "loading" ? (
@@ -212,7 +212,7 @@ export function ConnectSteps({ result }: { result?: string }) {
 
   const step2: Step = {
     title: "Verify workflow templates",
-    body: "intent-ci.yml, intent-preview.yml and intent.policy.yml must exist on the default branch.",
+    body: "stackspan-ci.yml, stackspan-preview.yml and stackspan.policy.yml must exist on the default branch.",
     state: !session ? "waiting" : ready ? "done" : "current",
     action: !session ? <Pending label="Waiting" /> : templates === null ? <Pending label="Checking" /> : ready ? null : recheck,
   };
@@ -230,7 +230,7 @@ export function ConnectSteps({ result }: { result?: string }) {
             </li>
           ))}
         </ul>
-        Copy {missing.length === 1 ? "it" : "them"} from <code>templates/repository</code> in the Intent repository, push, then check again.{" "}
+        Copy {missing.length === 1 ? "it" : "them"} from <code>templates/repository</code> in the Stackspan repository, push, then check again.{" "}
         {lastChecked}
       </>
     );
@@ -271,7 +271,7 @@ export function ConnectSteps({ result }: { result?: string }) {
   const targetDone = saved !== null && variables?.status === "checked" && variables.ready;
   const step4: Step = {
     title: "Configure the preview target",
-    body: "Pick an isolated AWS Amplify app and a role that can only deploy previews. Intent never holds AWS credentials.",
+    body: "Pick an isolated AWS Amplify app and a role that can only deploy previews. Stackspan never holds AWS credentials.",
     state: !policyDone ? "waiting" : targetDone ? "done" : "current",
     action: !policyDone ? (
       <Pending label="Waiting" />
@@ -300,7 +300,7 @@ export function ConnectSteps({ result }: { result?: string }) {
       const unset = variables.variables.filter((v) => !v.matches).length;
       step4.body = `Target saved. ${unset === 1 ? "1 repository variable still needs" : `${unset} repository variables still need`} setting.`;
     } else if (variables?.status === "missing_permission") {
-      step4.body = "Target saved. Give the GitHub App read access to repository variables so Intent can check them.";
+      step4.body = "Target saved. Give the GitHub App read access to repository variables so Stackspan can check them.";
     } else {
       step4.body = "Target saved. The repository variables couldn't be checked; open the target to try again.";
     }
@@ -382,7 +382,7 @@ export function ConnectSteps({ result }: { result?: string }) {
         {load.kind === "unreachable" ? (
           <Notice
             tone="danger"
-            title="Can't reach the Intent API"
+            title="Can't reach the Stackspan API"
             actions={
               <button type="button" className="button button-secondary" onClick={refresh}>
                 Try again
@@ -391,7 +391,7 @@ export function ConnectSteps({ result }: { result?: string }) {
           >
             {installUrl.includes("localhost") ? (
               <>
-                Start it from the repository root with <code>./scripts/with-local-aws.sh cargo run -p intent-api</code>, then try again.
+                Start it from the repository root with <code>./scripts/with-local-aws.sh cargo run -p stackspan-api</code>, then try again.
               </>
             ) : (
               "It may be restarting. Try again in a moment."
@@ -444,7 +444,7 @@ function CallbackNotice({
     if (loading || !session) return null;
     return (
       <Notice tone="success" title={`Connected ${session.repository}`} onDismiss={onDismiss}>
-        The GitHub App can see this repository and nothing else. Next, Intent checks the workflow templates below.
+        The GitHub App can see this repository and nothing else. Next, Stackspan checks the workflow templates below.
       </Notice>
     );
   }

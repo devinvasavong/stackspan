@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn debug_output_hides_secrets() {
         let config = GitHubAppConfig {
-            app_slug: "intent-dev".into(),
+            app_slug: "stackspan-dev".into(),
             client_id: "Iv1.abc".into(),
             client_secret: Secret::new("super-secret-value"),
             private_key: AppPrivateKey::from_pem(include_bytes!(

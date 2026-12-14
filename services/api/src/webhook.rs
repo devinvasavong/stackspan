@@ -46,7 +46,7 @@ pub struct PullRequestEvent {
     pub default_branch: String,
 }
 
-/// What a `pull_request` delivery means for Intent.
+/// What a `pull_request` delivery means for Stackspan.
 #[derive(Debug, PartialEq)]
 pub enum PullRequestDelivery {
     /// New code to check: opened, pushed to, reopened or marked ready.
@@ -128,7 +128,7 @@ pub struct WorkflowRunEvent {
     pub installation_id: u64,
 }
 
-/// Parses a `workflow_run` payload. `Some(None)` for an action Intent doesn't
+/// Parses a `workflow_run` payload. `Some(None)` for an action Stackspan doesn't
 /// act on (requested, in_progress); `None` when it isn't a payload at all.
 pub fn parse_workflow_run(body: &[u8]) -> Option<Option<WorkflowRunEvent>> {
     #[derive(Deserialize)]

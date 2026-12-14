@@ -68,7 +68,7 @@ resource "aws_secretsmanager_secret" "api" {
   # A prefix, not a fixed name: a deleted secret keeps its name for the
   # recovery window, and a fixed name would block the next apply.
   name_prefix             = "${var.name_prefix}/api-"
-  description             = "Intent API secrets: GitHub App client secret and private key, webhook secret, session secret."
+  description             = "Stackspan API secrets: GitHub App client secret and private key, webhook secret, session secret."
   recovery_window_in_days = 7
 }
 
@@ -165,18 +165,18 @@ resource "aws_iam_role_policy" "api" {
 }
 
 # The API and its queue worker run the same binary with the same settings;
-# the worker adds INTENT_ROLE=worker (worker.tf).
+# the worker adds STACKSPAN_ROLE=worker (worker.tf).
 locals {
   api_environment = {
-    APP_STATE_TABLE    = aws_dynamodb_table.app_state.name
-    EVIDENCE_BUCKET    = aws_s3_bucket.evidence.bucket
-    APP_ENV            = "hackathon"
-    INTENT_SECRETS_ARN = aws_secretsmanager_secret.api.arn
-    GITHUB_APP_SLUG    = var.github_app_slug
-    GITHUB_CLIENT_ID   = var.github_client_id
-    WEB_ORIGIN         = var.web_origin
-    BEDROCK_MODEL_ID   = var.bedrock_model_id
-    INTENT_QUEUE_URL   = aws_sqs_queue.work.url
+    APP_STATE_TABLE       = aws_dynamodb_table.app_state.name
+    EVIDENCE_BUCKET       = aws_s3_bucket.evidence.bucket
+    APP_ENV               = "hackathon"
+    STACKSPAN_SECRETS_ARN = aws_secretsmanager_secret.api.arn
+    GITHUB_APP_SLUG       = var.github_app_slug
+    GITHUB_CLIENT_ID      = var.github_client_id
+    WEB_ORIGIN            = var.web_origin
+    BEDROCK_MODEL_ID      = var.bedrock_model_id
+    STACKSPAN_QUEUE_URL   = aws_sqs_queue.work.url
   }
 }
 
@@ -252,7 +252,7 @@ resource "aws_amplify_app" "web" {
   environment_variables = {
     # The dashboard proxies the API at /api (apps/web/next.config.ts), so
     # the session cookie stays on the dashboard's own site.
-    INTENT_API_URL          = aws_apigatewayv2_stage.default.invoke_url
+    STACKSPAN_API_URL       = aws_apigatewayv2_stage.default.invoke_url
     NEXT_TELEMETRY_DISABLED = "1"
   }
 }

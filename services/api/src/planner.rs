@@ -1,5 +1,5 @@
 //! Plan generation (PRD FR-05): Amazon Bedrock proposes an execution graph;
-//! `intent_core::plan::compile` decides what can run. Without a model (or
+//! `stackspan_core::plan::compile` decides what can run. Without a model (or
 //! when it fails), the policy alone plans, and the plan says so.
 
 use std::time::Duration;
@@ -8,10 +8,10 @@ use aws_sdk_bedrockruntime::Client;
 use aws_sdk_bedrockruntime::types::{
     ContentBlock, ConversationRole, InferenceConfiguration, Message, SystemContentBlock,
 };
-use intent_core::change_analysis::ChangeAnalysis;
-use intent_core::plan::{CompiledPlan, PlanContext, PlanProposal, TOOLS, compile, mandatory};
-use intent_core::release_policy::PolicyDocument;
 use serde_json::json;
+use stackspan_core::change_analysis::ChangeAnalysis;
+use stackspan_core::plan::{CompiledPlan, PlanContext, PlanProposal, TOOLS, compile, mandatory};
+use stackspan_core::release_policy::PolicyDocument;
 
 use crate::store::StoredRun;
 

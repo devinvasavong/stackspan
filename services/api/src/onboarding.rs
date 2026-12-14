@@ -1,14 +1,14 @@
-//! Step 2 of onboarding: check the repository for Intent's workflow templates.
-//! `intent-core` decides what is required; `intent-github` fetches the files.
+//! Step 2 of onboarding: check the repository for Stackspan's workflow templates.
+//! `stackspan-core` decides what is required; `stackspan-github` fetches the files.
 
 use std::collections::HashSet;
 
-use intent_core::onboarding::{REQUIRED_TEMPLATES, TemplateReport};
-use intent_core::release_policy::{PolicyDocument, PolicyIssue};
-use intent_github::GitHubError;
 use serde::Serialize;
+use stackspan_core::onboarding::{REQUIRED_TEMPLATES, TemplateReport};
+use stackspan_core::release_policy::{PolicyDocument, PolicyIssue};
+use stackspan_github::GitHubError;
 
-use intent_core::preview_target::{PreviewTarget, VariableStatus, compare_variables};
+use stackspan_core::preview_target::{PreviewTarget, VariableStatus, compare_variables};
 
 use crate::GitHub;
 use crate::session::OnboardingSession;
@@ -96,8 +96,8 @@ fn explain(error: &GitHubError) -> &'static str {
     }
 }
 
-/// What the repository's own `intent.policy.yml` says, offered as the starting
-/// point when Intent has no saved policy for it yet.
+/// What the repository's own `stackspan.policy.yml` says, offered as the starting
+/// point when Stackspan has no saved policy for it yet.
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RepositoryPolicyFile {
@@ -116,7 +116,7 @@ pub enum RepositoryPolicyFile {
     },
 }
 
-pub const POLICY_FILE: &str = "intent.policy.yml";
+pub const POLICY_FILE: &str = "stackspan.policy.yml";
 
 pub async fn read_repository_policy(
     github: &GitHub,

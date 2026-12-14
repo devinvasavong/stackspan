@@ -1,6 +1,6 @@
-# Intent — Product Requirements Document
+# Stackspan — Product Requirements Document
 
-**Working title:** Intent (not a cleared brand name)  
+**Working title:** Stackspan (not a cleared brand name)  
 **Product:** Agentic continuous integration and delivery control plane  
 **Version:** 1.0 — Hackathon MVP  
 **Date:** December 14, 2026  
@@ -10,11 +10,11 @@
 
 ## 1. Executive summary
 
-Intent is an agentic software delivery platform that replaces manually specifying the sequence of every pipeline with defining the objectives and constraints of a release. It integrates with an existing execution provider rather than replacing it.
+Stackspan is an agentic software delivery platform that replaces manually specifying the sequence of every pipeline with defining the objectives and constraints of a release. It integrates with an existing execution provider rather than replacing it.
 
-For each pull request, Intent analyzes the code change and repository context, proposes an execution graph, dispatches approved jobs, observes their outcomes, and adapts the plan within a deterministic release policy. A release advances only when required evidence is present and applicable approvals are satisfied.
+For each pull request, Stackspan analyzes the code change and repository context, proposes an execution graph, dispatches approved jobs, observes their outcomes, and adapts the plan within a deterministic release policy. A release advances only when required evidence is present and applicable approvals are satisfied.
 
-**One-line pitch:** Define what a safe release means; Intent works out how to get there.
+**One-line pitch:** Define what a safe release means; Stackspan works out how to get there.
 
 The hackathon MVP supports GitHub-hosted Node.js/Next.js repositories, one preview deployment provider (AWS Amplify), and a bounded catalog of GitHub Actions workflows. It demonstrates real execution and adaptive planning without permitting arbitrary autonomous production changes.
 
@@ -52,7 +52,7 @@ Initial segment: teams of roughly 2–15 engineers shipping JavaScript or TypeSc
 
 Existing products already cover important parts of this vision:
 
-| Product          | Publicly documented capability                                                         | Intent's proposed emphasis                                                              |
+| Product          | Publicly documented capability                                                         | Stackspan's proposed emphasis                                                              |
 | ---------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | GitLab Duo       | Repair failed CI/CD pipelines and suggest changes                                      | Construct and revise a release plan as evidence accumulates                             |
 | Harness          | AI-driven delivery and CI failure remediation                                          | Small-team, constrained, intent-first release workflow                                  |
@@ -150,7 +150,7 @@ Priority: P0 = required for submission; P1 = stretch only after P0 is stable; P2
 | FR-21 | P2       | Production connector    | Deploy a verified immutable artifact using a separate credential and approved deterministic promotion service.                                                              |
 | FR-22 | P2       | Additional integrations | GitLab, Azure DevOps, Jenkins, CodeBuild, multiple clouds and user-managed runners.                                                                                         |
 
-## 8. Intent and policy model
+## 8. Stackspan and policy model
 
 A release intent is a declarative description of outcomes, not an unrestricted natural-language instruction. The MVP supports a limited, explicitly implemented schema.
 
@@ -399,7 +399,7 @@ Scenario C should use a safe, reproducible test fixture rather than deploying a 
 | Time      | Content                                                                     |
 | --------- | --------------------------------------------------------------------------- |
 | 0:00–0:20 | Show the pain: multiple pipeline variants and hidden manual release work.   |
-| 0:20–0:40 | Define one release policy in Intent.                                        |
+| 0:20–0:40 | Define one release policy in Stackspan.                                        |
 | 0:40–1:20 | Trigger Scenario A, show live plan and passing baseline/preview evidence.   |
 | 1:20–2:05 | Show Scenario B's actual result prompting a new plan revision; inspect why. |
 | 2:05–2:30 | Show Scenario C blocked regardless of agent recommendation.                 |

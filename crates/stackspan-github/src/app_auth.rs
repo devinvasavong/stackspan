@@ -2,7 +2,7 @@
 //!
 //! 1. Sign a JWT with the app's private key. It is valid for under 10 minutes.
 //! 2. Trade it for an installation token, scoped to one repository with only
-//!    the permissions Intent needs right now.
+//!    the permissions Stackspan needs right now.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn signs_a_three_part_jwt() {
         let config = GitHubAppConfig {
-            app_slug: "intent-dev".into(),
+            app_slug: "stackspan-dev".into(),
             client_id: "Iv1.test".into(),
             client_secret: Secret::new("s"),
             private_key: AppPrivateKey::from_pem(include_bytes!(

@@ -1,13 +1,13 @@
 //! Onboarding step 4 (PRD §6.1, FR-12): the isolated preview target.
 //!
 //! A preview target is one AWS Amplify app branch that only ever receives
-//! previews. Intent never deploys anywhere else and never health-checks any
+//! previews. Stackspan never deploys anywhere else and never health-checks any
 //! other URL (PRD §12 "Preview boundaries"), so:
 //!
 //! - the preview URL is derived from the app ID and branch, not typed in;
 //! - the branch can't be the repository's default branch or a production name;
 //! - the IAM role is a reference only. The repository's workflow assumes it
-//!   through GitHub OIDC; Intent itself never holds AWS credentials for it.
+//!   through GitHub OIDC; Stackspan itself never holds AWS credentials for it.
 //!
 //! Like the release policy, input is parsed into [`PreviewTargetInput`] and
 //! only [`PreviewTargetInput::validate`] can produce a [`PreviewTarget`].
@@ -21,14 +21,14 @@ use crate::release_policy::{PolicyIssue, Severity};
 pub const PRODUCTION_BRANCHES: &[&str] =
     &["main", "master", "prod", "production", "release", "live"];
 
-/// The repository variables `.github/workflows/intent-preview.yml` reads.
+/// The repository variables `.github/workflows/stackspan-preview.yml` reads.
 pub const VARIABLE_NAMES: [&str; 6] = [
-    "INTENT_AWS_REGION",
-    "INTENT_PREVIEW_ROLE_ARN",
-    "INTENT_AMPLIFY_APP_ID",
-    "INTENT_AMPLIFY_BRANCH",
-    "INTENT_PREVIEW_URL",
-    "INTENT_HEALTH_PATH",
+    "STACKSPAN_AWS_REGION",
+    "STACKSPAN_PREVIEW_ROLE_ARN",
+    "STACKSPAN_AMPLIFY_APP_ID",
+    "STACKSPAN_AMPLIFY_BRANCH",
+    "STACKSPAN_PREVIEW_URL",
+    "STACKSPAN_HEALTH_PATH",
 ];
 
 /// What the form sends, before validation. Unknown fields are rejected.
@@ -62,7 +62,7 @@ impl PreviewTargetInput {
         Self {
             region: region.into(),
             amplify_app_id: String::new(),
-            branch: "intent-preview".into(),
+            branch: "stackspan-preview".into(),
             role_arn: String::new(),
             health_path: "/api/health".into(),
         }
@@ -113,12 +113,12 @@ impl PreviewTargetInput {
         match role_name(&self.role_arn) {
             None => error(
                 "role_arn",
-                "Enter an IAM role ARN such as arn:aws:iam::123456789012:role/intent-preview.".into(),
+                "Enter an IAM role ARN such as arn:aws:iam::123456789012:role/stackspan-preview.".into(),
             ),
             Some(name) if !name.to_ascii_lowercase().contains("preview") => issues.push(PolicyIssue {
                 field: "role_arn".into(),
                 severity: Severity::Warning,
-                message: "Intent can't see this role's permissions. Make sure it can only deploy this one preview app; a name with “preview” in it helps reviewers tell.".into(),
+                message: "Stackspan can't see this role's permissions. Make sure it can only deploy this one preview app; a name with “preview” in it helps reviewers tell.".into(),
             }),
             Some(_) => {}
         }
@@ -143,7 +143,7 @@ impl PreviewTarget {
         &self.0
     }
 
-    /// The branch's Amplify address. Derived, never typed: the only URL Intent
+    /// The branch's Amplify address. Derived, never typed: the only URL Stackspan
     /// will health-check for this repository.
     pub fn preview_url(&self) -> String {
         format!(
@@ -207,10 +207,10 @@ pub fn compare_variables(
                 .iter()
                 .find(|(n, _)| n == name)
                 .map(|(_, v)| v.clone());
-            // The workflow treats a missing INTENT_HEALTH_PATH as "/".
+            // The workflow treats a missing STACKSPAN_HEALTH_PATH as "/".
             let matches = match &found {
                 Some(value) => *value == expected,
-                None => name == "INTENT_HEALTH_PATH" && expected == "/",
+                None => name == "STACKSPAN_HEALTH_PATH" && expected == "/",
             };
             VariableStatus {
                 name,
@@ -287,8 +287,8 @@ mod tests {
         PreviewTargetInput {
             region: "us-west-2".into(),
             amplify_app_id: "d1a2b3c4d5e6f7".into(),
-            branch: "intent-preview".into(),
-            role_arn: "arn:aws:iam::123456789012:role/intent-preview".into(),
+            branch: "stackspan-preview".into(),
+            role_arn: "arn:aws:iam::123456789012:role/stackspan-preview".into(),
             health_path: "/api/health".into(),
         }
     }
@@ -308,11 +308,11 @@ mod tests {
         let target = input().validate("main").target.unwrap();
         assert_eq!(
             target.preview_url(),
-            "https://intent-preview.d1a2b3c4d5e6f7.amplifyapp.com"
+            "https://stackspan-preview.d1a2b3c4d5e6f7.amplifyapp.com"
         );
         assert_eq!(
             target.variables()[4],
-            ("INTENT_PREVIEW_URL", target.preview_url())
+            ("STACKSPAN_PREVIEW_URL", target.preview_url())
         );
         let json = serde_json::to_value(&target).unwrap();
         assert_eq!(json["preview_url"], target.preview_url());
@@ -371,7 +371,7 @@ mod tests {
             assert!(errors(&t).is_empty(), "{region}");
         }
         let mut t = input();
-        t.role_arn = "arn:aws:iam::123456789012:role/ci/intent-preview-deployer".into();
+        t.role_arn = "arn:aws:iam::123456789012:role/ci/stackspan-preview-deployer".into();
         assert!(errors(&t).is_empty());
         for path in ["/api/health?x=1", "/../etc", "health"] {
             t.health_path = path.into();
@@ -403,7 +403,7 @@ mod tests {
                 .all(|v| v.matches)
         );
 
-        actual.retain(|(n, _)| n != "INTENT_AWS_REGION");
+        actual.retain(|(n, _)| n != "STACKSPAN_AWS_REGION");
         actual[0].1 = "arn:aws:iam::123456789012:role/other".into();
         let report = compare_variables(&target, &actual);
         let wrong: Vec<_> = report
@@ -411,7 +411,10 @@ mod tests {
             .filter(|v| !v.matches)
             .map(|v| v.name)
             .collect();
-        assert_eq!(wrong, ["INTENT_AWS_REGION", "INTENT_PREVIEW_ROLE_ARN"]);
+        assert_eq!(
+            wrong,
+            ["STACKSPAN_AWS_REGION", "STACKSPAN_PREVIEW_ROLE_ARN"]
+        );
         assert_eq!(report[0].actual, None);
     }
 
@@ -424,7 +427,7 @@ mod tests {
         assert!(
             report
                 .iter()
-                .find(|v| v.name == "INTENT_HEALTH_PATH")
+                .find(|v| v.name == "STACKSPAN_HEALTH_PATH")
                 .unwrap()
                 .matches
         );

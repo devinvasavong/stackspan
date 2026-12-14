@@ -1,6 +1,6 @@
 /** Constants and the pre-paint script shared by the server layout and lib/theme.ts. */
-export const THEME_STORAGE_KEY = "intent-theme";
-export const THEME_EVENT = "intent-theme-change";
+export const THEME_STORAGE_KEY = "stackspan-theme";
+export const THEME_EVENT = "stackspan-theme-change";
 
 /**
  * Runs in <head> before first paint, so the page never flashes the wrong theme.
@@ -17,5 +17,5 @@ export const themeScript = `(function(){
   }
   apply();
   q.addEventListener("change", function(){ if(pref()==="system") apply(); });
-  window.__intentApplyTheme=apply;
+  window.__stackspanApplyTheme=apply;
 })();`;

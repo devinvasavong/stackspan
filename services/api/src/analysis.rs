@@ -1,10 +1,10 @@
 //! Runs change analysis (PRD FR-03) for one run: reads the pull request's
-//! files through the GitHub App, then classifies them in `intent-core`.
+//! files through the GitHub App, then classifies them in `stackspan-core`.
 
 use std::time::Duration;
 
-use intent_core::change_analysis::{ChangeAnalysis, ChangedFile, MAX_FILES, analyze};
-use intent_github::GitHubError;
+use stackspan_core::change_analysis::{ChangeAnalysis, ChangedFile, MAX_FILES, analyze};
+use stackspan_github::GitHubError;
 
 use crate::GitHub;
 use crate::store::StoredRun;

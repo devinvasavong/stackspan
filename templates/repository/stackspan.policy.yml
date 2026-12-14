@@ -1,8 +1,8 @@
-# Intent release policy (PRD §8).
+# Stackspan release policy (PRD §8).
 #
 # The starting point for this repository's policy. When the repository is
-# connected, Intent offers this file (from the default branch) in its policy
-# editor; once a version is saved there, Intent's saved, numbered versions are
+# connected, Stackspan offers this file (from the default branch) in its policy
+# editor; once a version is saved there, Stackspan's saved, numbered versions are
 # what releases are judged by, and edits happen in the editor.
 # The planner may add checks but can never remove one required here.
 
@@ -19,7 +19,7 @@ release:
     - dependency_scan
     - preview_health
 
-  # Extra checks for certain changes. Intent's deterministic classifier decides
+  # Extra checks for certain changes. Stackspan's deterministic classifier decides
   # whether a condition applies from the changed files; when it is unsure, it
   # applies the condition.
   conditions:

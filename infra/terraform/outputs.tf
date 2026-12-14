@@ -34,7 +34,7 @@ output "github_webhook_url" {
 }
 
 output "preview_role_arn" {
-  description = "Set as the preview repository's INTENT_PREVIEW_ROLE_ARN variable (and in Intent's preview target)."
+  description = "Set as the preview repository's STACKSPAN_PREVIEW_ROLE_ARN variable (and in Stackspan's preview target)."
   value       = local.preview_enabled ? aws_iam_role.preview[0].arn : null
 }
 

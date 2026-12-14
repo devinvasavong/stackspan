@@ -136,7 +136,7 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
     }))
 }
 
-/// A workflow run finished: find the Intent run that dispatched it and
+/// A workflow run finished: find the Stackspan run that dispatched it and
 /// collect its results after GitHub gets its answer.
 async fn workflow_run(state: &AppState, delivery: &str, body: &[u8]) -> Response {
     let event = match parse_workflow_run(body) {
@@ -167,7 +167,7 @@ async fn workflow_run(state: &AppState, delivery: &str, body: &[u8]) -> Response
                 .iter()
                 .any(|job| job.workflow_run_id == Some(event.workflow_run_id))
     }) else {
-        return accepted(json!({ "status": "ignored", "reason": "not an Intent run" }));
+        return accepted(json!({ "status": "ignored", "reason": "not an Stackspan run" }));
     };
     let installation = Some(event.installation_id).filter(|id| *id != 0);
     let task = Task::Collect {

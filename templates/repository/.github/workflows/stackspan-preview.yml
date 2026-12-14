@@ -1,27 +1,27 @@
-# Intent preview: deploy one commit to the repository's AWS Amplify preview
+# Stackspan preview: deploy one commit to the repository's AWS Amplify preview
 # branch, then check that it is healthy.
 #
-# Intent starts this workflow from the default branch. It never checks out or
+# Stackspan starts this workflow from the default branch. It never checks out or
 # runs the pull request's code: Amplify builds the commit in its own
 # environment, so the AWS credentials here never sit next to untrusted code.
 #
 # Amplify builds the head of a connected branch, so deploy_preview first moves
-# the preview branch to the exact commit Intent checked (a ref update through
-# the API, no checkout). The preview branch belongs to Intent: don't work on
+# the preview branch to the exact commit Stackspan checked (a ref update through
+# the API, no checkout). The preview branch belongs to Stackspan: don't work on
 # it, and turn off Amplify's automatic builds for it, so only checked commits
 # are deployed.
 #
 # Every target is fixed by repository variables a maintainer sets, never by
 # workflow inputs: the app, the branch and the one URL the health check calls.
-#   INTENT_AWS_REGION        e.g. us-east-1
-#   INTENT_PREVIEW_ROLE_ARN  IAM role this workflow assumes through GitHub OIDC
-#   INTENT_AMPLIFY_APP_ID    the preview Amplify app
-#   INTENT_AMPLIFY_BRANCH    the Amplify branch used for previews
-#   INTENT_PREVIEW_URL       that branch's https URL
-#   INTENT_HEALTH_PATH       optional, defaults to /
+#   STACKSPAN_AWS_REGION        e.g. us-east-1
+#   STACKSPAN_PREVIEW_ROLE_ARN  IAM role this workflow assumes through GitHub OIDC
+#   STACKSPAN_AMPLIFY_APP_ID    the preview Amplify app
+#   STACKSPAN_AMPLIFY_BRANCH    the Amplify branch used for previews
+#   STACKSPAN_PREVIEW_URL       that branch's https URL
+#   STACKSPAN_HEALTH_PATH       optional, defaults to /
 
-name: Intent preview
-run-name: "Intent ${{ inputs.tool }} · ${{ inputs.intent_run_id }}/${{ inputs.node_id }} #${{ inputs.attempt }}"
+name: Stackspan preview
+run-name: "Stackspan ${{ inputs.tool }} · ${{ inputs.stackspan_run_id }}/${{ inputs.node_id }} #${{ inputs.attempt }}"
 
 on:
   workflow_dispatch:
@@ -37,8 +37,8 @@ on:
         description: Commit to deploy or check (full 40-character SHA)
         required: true
         type: string
-      intent_run_id:
-        description: Intent run that requested this job
+      stackspan_run_id:
+        description: Stackspan run that requested this job
         required: true
         type: string
       node_id:
@@ -62,23 +62,23 @@ permissions:
   id-token: write
 
 concurrency:
-  group: intent-preview-${{ inputs.intent_run_id }}-${{ inputs.node_id }}-${{ inputs.attempt }}
+  group: stackspan-preview-${{ inputs.stackspan_run_id }}-${{ inputs.node_id }}-${{ inputs.attempt }}
   cancel-in-progress: false
 
 env:
   TOOL: ${{ inputs.tool }}
   SHA: ${{ inputs.sha }}
-  INTENT_RUN_ID: ${{ inputs.intent_run_id }}
+  STACKSPAN_RUN_ID: ${{ inputs.stackspan_run_id }}
   NODE_ID: ${{ inputs.node_id }}
   ATTEMPT: ${{ inputs.attempt }}
   DEPLOYMENT_ID: ${{ inputs.deployment_id }}
-  APP_ID: ${{ vars.INTENT_AMPLIFY_APP_ID }}
-  BRANCH: ${{ vars.INTENT_AMPLIFY_BRANCH }}
-  PREVIEW_URL: ${{ vars.INTENT_PREVIEW_URL }}
-  HEALTH_PATH: ${{ vars.INTENT_HEALTH_PATH || '/' }}
+  APP_ID: ${{ vars.STACKSPAN_AMPLIFY_APP_ID }}
+  BRANCH: ${{ vars.STACKSPAN_AMPLIFY_BRANCH }}
+  PREVIEW_URL: ${{ vars.STACKSPAN_PREVIEW_URL }}
+  HEALTH_PATH: ${{ vars.STACKSPAN_HEALTH_PATH || '/' }}
   # Read only to check they're set; the credentials step uses them directly.
-  AWS_REGION_SETTING: ${{ vars.INTENT_AWS_REGION }}
-  ROLE_ARN_SETTING: ${{ vars.INTENT_PREVIEW_ROLE_ARN }}
+  AWS_REGION_SETTING: ${{ vars.STACKSPAN_AWS_REGION }}
+  ROLE_ARN_SETTING: ${{ vars.STACKSPAN_PREVIEW_ROLE_ARN }}
 
 jobs:
   preview:
@@ -92,25 +92,25 @@ jobs:
       - name: Validate inputs and configuration
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character commit SHA"; exit 1; }
-          [[ "$INTENT_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid intent_run_id"; exit 1; }
+          [[ "$STACKSPAN_RUN_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid stackspan_run_id"; exit 1; }
           [[ "$NODE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::invalid node_id"; exit 1; }
           if [[ "$TOOL" == preview_health ]]; then
             [[ "$DEPLOYMENT_ID" =~ ^[0-9]{1,20}$ ]] || { echo "::error::preview_health needs the deployment_id from deploy_preview"; exit 1; }
           fi
           missing=()
-          for pair in AWS_REGION_SETTING:INTENT_AWS_REGION ROLE_ARN_SETTING:INTENT_PREVIEW_ROLE_ARN \
-                      APP_ID:INTENT_AMPLIFY_APP_ID BRANCH:INTENT_AMPLIFY_BRANCH PREVIEW_URL:INTENT_PREVIEW_URL; do
+          for pair in AWS_REGION_SETTING:STACKSPAN_AWS_REGION ROLE_ARN_SETTING:STACKSPAN_PREVIEW_ROLE_ARN \
+                      APP_ID:STACKSPAN_AMPLIFY_APP_ID BRANCH:STACKSPAN_AMPLIFY_BRANCH PREVIEW_URL:STACKSPAN_PREVIEW_URL; do
             name="${pair%%:*}"
             [[ -n "${!name}" ]] || missing+=("${pair#*:}")
           done
           if (( ${#missing[@]} )); then
-            echo "::error::Set these repository variables (Settings → Secrets and variables → Actions → Variables; Intent's Preview target page lists the values): ${missing[*]}"
+            echo "::error::Set these repository variables (Settings → Secrets and variables → Actions → Variables; Stackspan's Preview target page lists the values): ${missing[*]}"
             exit 1
           fi
-          [[ "$PREVIEW_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::INTENT_PREVIEW_URL must be an https origin"; exit 1; }
-          [[ "$HEALTH_PATH" =~ ^/[A-Za-z0-9/_.-]*$ ]] || { echo "::error::INTENT_HEALTH_PATH must be a plain path"; exit 1; }
+          [[ "$PREVIEW_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::STACKSPAN_PREVIEW_URL must be an https origin"; exit 1; }
+          [[ "$HEALTH_PATH" =~ ^/[A-Za-z0-9/_.-]*$ ]] || { echo "::error::STACKSPAN_HEALTH_PATH must be a plain path"; exit 1; }
 
-      # The same rules Intent applies when the preview target is saved, checked
+      # The same rules Stackspan applies when the preview target is saved, checked
       # again here because the repository variable can change on its own.
       - name: Point the preview branch at the commit
         if: inputs.tool == 'deploy_preview'
@@ -120,10 +120,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           [[ "$BRANCH" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
-            || { echo "::error::INTENT_AMPLIFY_BRANCH must be lowercase letters, digits and hyphens"; exit 1; }
+            || { echo "::error::STACKSPAN_AMPLIFY_BRANCH must be lowercase letters, digits and hyphens"; exit 1; }
           case "$BRANCH" in
             "$DEFAULT_BRANCH"|main|master|prod|production|release|live)
-              echo "::error::$BRANCH isn't a preview branch: Intent won't move a default or production branch"; exit 1 ;;
+              echo "::error::$BRANCH isn't a preview branch: Stackspan won't move a default or production branch"; exit 1 ;;
           esac
 
           current=$(gh api "repos/$REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || true)
@@ -151,9 +151,9 @@ jobs:
       - name: Get short-lived AWS credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ vars.INTENT_PREVIEW_ROLE_ARN }}
-          aws-region: ${{ vars.INTENT_AWS_REGION }}
-          role-session-name: intent-preview
+          role-to-assume: ${{ vars.STACKSPAN_PREVIEW_ROLE_ARN }}
+          aws-region: ${{ vars.STACKSPAN_AWS_REGION }}
+          role-session-name: stackspan-preview
 
       - name: Deploy the commit
         id: deploy
@@ -162,7 +162,7 @@ jobs:
           job_id=$(aws amplify start-job \
             --app-id "$APP_ID" --branch-name "$BRANCH" \
             --job-type RELEASE --commit-id "$SHA" \
-            --job-reason "Intent $INTENT_RUN_ID/$NODE_ID #$ATTEMPT" \
+            --job-reason "Stackspan $STACKSPAN_RUN_ID/$NODE_ID #$ATTEMPT" \
             --query 'jobSummary.jobId' --output text)
           echo "Amplify job $job_id started"
           echo "job_id=$job_id" >> "$GITHUB_OUTPUT"
@@ -221,19 +221,19 @@ jobs:
           details="$RUNNER_TEMP/details.json"
           [[ -f "$details" ]] || echo '{}' > "$details"
           jq -n \
-            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$INTENT_RUN_ID" --arg node "$NODE_ID" \
+            --arg tool "$TOOL" --arg sha "$SHA" --arg run "$STACKSPAN_RUN_ID" --arg node "$NODE_ID" \
             --argjson attempt "$ATTEMPT" --arg status "$STATUS" --arg workflow_run "$WORKFLOW_RUN_ID" \
             --arg deployment "${DEPLOYMENT_ID:-}" --arg preview_url "$PREVIEW_URL" \
             --slurpfile details "$details" \
-            '{schema: 1, tool: $tool, sha: $sha, intent_run_id: $run, node_id: $node, attempt: $attempt,
+            '{schema: 1, tool: $tool, sha: $sha, stackspan_run_id: $run, node_id: $node, attempt: $attempt,
               workflow_run_id: $workflow_run, status: $status, deployment_id: $deployment,
               preview_url: $preview_url, details: $details[0]}' \
-            > "$RUNNER_TEMP/intent-evidence.json"
+            > "$RUNNER_TEMP/stackspan-evidence.json"
 
       - name: Upload evidence summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: intent-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
-          path: ${{ runner.temp }}/intent-evidence.json
+          name: stackspan-evidence-${{ inputs.node_id }}-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/stackspan-evidence.json
           retention-days: 7

@@ -52,7 +52,7 @@ resource "aws_lambda_function" "worker" {
   memory_size      = 256
 
   environment {
-    variables = merge(local.api_environment, { INTENT_ROLE = "worker" })
+    variables = merge(local.api_environment, { STACKSPAN_ROLE = "worker" })
   }
 
   depends_on = [aws_iam_role_policy.api, aws_cloudwatch_log_group.worker]

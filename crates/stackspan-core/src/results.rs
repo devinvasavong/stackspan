@@ -4,7 +4,7 @@
 //! Only provider data counts. The workflow also uploads an evidence summary,
 //! but it is written on the runner where the pull request's code just ran, so
 //! it can't decide whether a check passed. A result that is missing,
-//! inconsistent with what Intent dispatched, or re-run by hand in GitHub is
+//! inconsistent with what Stackspan dispatched, or re-run by hand in GitHub is
 //! inconclusive: it can never satisfy a gate.
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ pub struct ObservedRun {
     pub id: u64,
     pub repository_id: u64,
     pub event: String,
-    /// The workflow file, e.g. `.github/workflows/intent-ci.yml`.
+    /// The workflow file, e.g. `.github/workflows/stackspan-ci.yml`.
     pub path: String,
     pub head_branch: Option<String>,
     /// The commit the workflow definition came from (the default branch's).
@@ -50,7 +50,7 @@ pub struct Evidence {
     pub run_attempt: u32,
     /// Artifact identities; for a build, the built output.
     pub artifacts: Vec<ArtifactRef>,
-    /// Seconds since 1970, when Intent read the result.
+    /// Seconds since 1970, when Stackspan read the result.
     pub collected_at: u64,
     /// Columns the migration check saw disappear (`table.column`), from the
     /// job's own report. Written where the pull request's code ran, so it can
@@ -72,9 +72,9 @@ pub enum Outcome {
     },
 }
 
-/// The evidence summary every Intent workflow job uploads.
+/// The evidence summary every Stackspan workflow job uploads.
 pub fn evidence_artifact(node_id: &str, attempt: u32) -> String {
-    format!("intent-evidence-{node_id}-{attempt}")
+    format!("stackspan-evidence-{node_id}-{attempt}")
 }
 
 /// Reads `details.dropped_columns` from a job's evidence summary. Anything
@@ -111,7 +111,7 @@ pub fn build_artifact(sha: &str) -> String {
 }
 
 /// Judges one job from its workflow run and artifacts. `repository_id`,
-/// `base_ref` and `sha` are the run's: what Intent dispatched.
+/// `base_ref` and `sha` are the run's: what Stackspan dispatched.
 pub fn judge(
     job: &Job,
     repository_id: u64,
@@ -135,7 +135,7 @@ pub fn judge(
         note: Some(why),
     };
 
-    // Is this the run Intent started? Checked before its state: a mismatch
+    // Is this the run Stackspan started? Checked before its state: a mismatch
     // is never going to become a result.
     if job.workflow_run_id != Some(run.id) || run.repository_id != repository_id {
         return inconclusive(
@@ -144,7 +144,7 @@ pub fn judge(
     }
     if run.event != "workflow_dispatch" {
         return inconclusive(format!(
-            "The workflow run came from a {} event, not Intent's dispatch.",
+            "The workflow run came from a {} event, not Stackspan's dispatch.",
             run.event
         ));
     }
@@ -166,7 +166,7 @@ pub fn judge(
     }
     if run.run_attempt != 1 {
         return inconclusive(format!(
-            "The workflow run was re-run in GitHub (attempt {}). Only the attempt Intent dispatched counts; retry from Intent instead.",
+            "The workflow run was re-run in GitHub (attempt {}). Only the attempt Stackspan dispatched counts; retry from Stackspan instead.",
             run.run_attempt
         ));
     }
@@ -247,7 +247,7 @@ mod tests {
         Job {
             node_id: node.into(),
             attempt: 1,
-            workflow: "intent-ci.yml".into(),
+            workflow: "stackspan-ci.yml".into(),
             status: JobStatus::Dispatched,
             workflow_run_id: Some(9),
             html_url: None,
@@ -262,7 +262,7 @@ mod tests {
             id: 9,
             repository_id: 7,
             event: "workflow_dispatch".into(),
-            path: ".github/workflows/intent-ci.yml".into(),
+            path: ".github/workflows/stackspan-ci.yml".into(),
             head_branch: Some("main".into()),
             head_sha: "f".repeat(40),
             status: "completed".into(),
@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn results_that_arent_intents_dont_count() {
+    fn results_that_arent_ours_dont_count() {
         let unit = job("unit_tests");
         let check = |r: ObservedRun| status(judge(&unit, 7, "main", SHA, &r, &[], 1));
         let mut r = run("success");

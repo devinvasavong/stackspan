@@ -186,7 +186,7 @@ mod tests {
         Job {
             node_id: node.into(),
             attempt: 1,
-            workflow: "intent-ci.yml".into(),
+            workflow: "stackspan-ci.yml".into(),
             status,
             workflow_run_id: Some(7),
             html_url: None,

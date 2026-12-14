@@ -1,22 +1,22 @@
 # Repository templates
 
-Intent needs these three files on the **default branch** of a connected repository. Copy them with the same paths:
+Stackspan needs these three files on the **default branch** of a connected repository. Copy them with the same paths:
 
 | File | Runs | Tools |
 | --- | --- | --- |
-| `.github/workflows/intent-ci.yml` | On the commit under test, with no secrets | `build`, `unit_tests`, `dependency_scan`, `integration_tests`, `migration_compatibility` |
-| `.github/workflows/intent-preview.yml` | Without the commit's code; Amplify builds it | `deploy_preview`, `preview_health` |
-| `intent.policy.yml` | Read by Intent | Required checks, conditions, approval, limits |
+| `.github/workflows/stackspan-ci.yml` | On the commit under test, with no secrets | `build`, `unit_tests`, `dependency_scan`, `integration_tests`, `migration_compatibility` |
+| `.github/workflows/stackspan-preview.yml` | Without the commit's code; Amplify builds it | `deploy_preview`, `preview_health` |
+| `stackspan.policy.yml` | Read by Stackspan | Required checks, conditions, approval, limits |
 
 ```sh
 # From the root of the sandbox repository
-cp -R /path/to/intent/templates/repository/.github .
-cp /path/to/intent/templates/repository/intent.policy.yml .
-git add .github/workflows/intent-*.yml intent.policy.yml
-git commit -m "Add Intent workflow templates"
+cp -R /path/to/stackspan/templates/repository/.github .
+cp /path/to/stackspan/templates/repository/stackspan.policy.yml .
+git add .github/workflows/stackspan-*.yml stackspan.policy.yml
+git commit -m "Add Stackspan workflow templates"
 ```
 
-Merge them into the default branch. Intent always runs the default-branch copies, so templates on a pull request branch have no effect.
+Merge them into the default branch. Stackspan always runs the default-branch copies, so templates on a pull request branch have no effect.
 
 ## What the repository must provide
 
@@ -32,7 +32,7 @@ A missing script fails the check instead of passing with nothing run.
 
 ## Preview setup (AWS Amplify)
 
-1. Create an Amplify app connected to the sandbox repository and add a branch for previews. Turn off **auto build** on that branch, so only Intent starts deployments.
+1. Create an Amplify app connected to the sandbox repository and add a branch for previews. Turn off **auto build** on that branch, so only Stackspan starts deployments.
 2. Create an IAM role that GitHub Actions can assume through OIDC. In the trust policy, limit it to workflows running on the default branch:
 
    ```json
@@ -50,7 +50,7 @@ A missing script fails the check instead of passing with nothing run.
    ```
 
    Give it only `amplify:StartJob` and `amplify:GetJob` on `arn:aws:amplify:REGION:ACCOUNT_ID:apps/APP_ID/branches/BRANCH/jobs/*`.
-3. Save the preview target in Intent (Previews → Preview target). It lists the exact values to set, and checks them once set. In the repository's **Settings → Secrets and variables → Actions → Variables**, add `INTENT_AWS_REGION`, `INTENT_PREVIEW_ROLE_ARN`, `INTENT_AMPLIFY_APP_ID`, `INTENT_AMPLIFY_BRANCH`, `INTENT_PREVIEW_URL`, and optionally `INTENT_HEALTH_PATH`. These are variables, not secrets: none of them grants access alone.
+3. Save the preview target in Stackspan (Previews → Preview target). It lists the exact values to set, and checks them once set. In the repository's **Settings → Secrets and variables → Actions → Variables**, add `STACKSPAN_AWS_REGION`, `STACKSPAN_PREVIEW_ROLE_ARN`, `STACKSPAN_AMPLIFY_APP_ID`, `STACKSPAN_AMPLIFY_BRANCH`, `STACKSPAN_PREVIEW_URL`, and optionally `STACKSPAN_HEALTH_PATH`. These are variables, not secrets: none of them grants access alone.
 
 ## GitHub App permissions
 

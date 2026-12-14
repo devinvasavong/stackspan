@@ -35,7 +35,7 @@ pub const CONDITIONS: &[&str] = &[
 pub const APPROVER_ROLES: &[&str] = &["maintainer"];
 
 /// Schema version of the document format (the YAML `version:` key). Separate
-/// from the numbered versions Intent stores for each saved policy.
+/// from the numbered versions Stackspan stores for each saved policy.
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Inclusive bounds for each limit.
@@ -183,7 +183,7 @@ impl PolicyDocument {
         }
     }
 
-    /// Reads `intent.policy.yml`. The file comes from a repository, so it is
+    /// Reads `stackspan.policy.yml`. The file comes from a repository, so it is
     /// untrusted: the parser never panics, and the result still has to pass
     /// [`validate`](Self::validate).
     pub fn from_yaml(text: &str) -> Result<Self, String> {
@@ -223,7 +223,7 @@ impl PolicyDocument {
         for check in unknown(&rules.required_checks, GATEABLE_CHECKS) {
             error(
                 "required_checks",
-                format!("{check} is not a check Intent can require."),
+                format!("{check} is not a check Stackspan can require."),
             );
         }
         for check in duplicates(&rules.required_checks) {
@@ -252,7 +252,7 @@ impl PolicyDocument {
             if !CONDITIONS.contains(&condition.when.as_str()) {
                 error(
                     &field,
-                    format!("{} is not a change Intent can detect.", condition.when),
+                    format!("{} is not a change Stackspan can detect.", condition.when),
                 );
             }
             if condition.require.is_empty() {
@@ -264,7 +264,7 @@ impl PolicyDocument {
             for check in unknown(&condition.require, GATEABLE_CHECKS) {
                 error(
                     &field,
-                    format!("{check} is not a check Intent can require."),
+                    format!("{check} is not a check Stackspan can require."),
                 );
             }
             for check in duplicates(&condition.require) {
@@ -370,14 +370,14 @@ mod tests {
 
     #[test]
     fn the_repository_template_parses_and_validates() {
-        let text = include_str!("../../../templates/repository/intent.policy.yml");
+        let text = include_str!("../../../templates/repository/stackspan.policy.yml");
         let document = PolicyDocument::from_yaml(text).unwrap();
         assert_eq!(document, PolicyDocument::starter());
     }
 
     #[test]
     fn rejects_unknown_fields_in_yaml() {
-        let text = include_str!("../../../templates/repository/intent.policy.yml")
+        let text = include_str!("../../../templates/repository/stackspan.policy.yml")
             .replace("required_checks:", "requried_checks:");
         assert!(PolicyDocument::from_yaml(&text).is_err());
     }

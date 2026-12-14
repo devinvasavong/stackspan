@@ -1,6 +1,6 @@
 //! Where the API's settings come from. Locally: the environment (and
 //! services/api/.env). On Lambda, the secret values live in one AWS Secrets
-//! Manager secret named by `INTENT_SECRETS_ARN`, a JSON object; everything
+//! Manager secret named by `STACKSPAN_SECRETS_ARN`, a JSON object; everything
 //! else is a plain environment variable that Terraform sets.
 
 use std::collections::HashMap;
@@ -19,11 +19,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Reads the secret when `INTENT_SECRETS_ARN` is set. A secret that is
+    /// Reads the secret when `STACKSPAN_SECRETS_ARN` is set. A secret that is
     /// named but can't be read stops the API: running without it would only
     /// fail later and less clearly.
     pub async fn load() -> Result<Self, String> {
-        let Some(arn) = std::env::var("INTENT_SECRETS_ARN")
+        let Some(arn) = std::env::var("STACKSPAN_SECRETS_ARN")
             .ok()
             .filter(|arn| !arn.is_empty())
         else {
@@ -40,19 +40,19 @@ impl Settings {
             .await
             .map_err(|err| {
                 format!(
-                    "couldn't read INTENT_SECRETS_ARN: {}",
+                    "couldn't read STACKSPAN_SECRETS_ARN: {}",
                     aws_sdk_secretsmanager::error::DisplayErrorContext(&err)
                 )
             })?;
         let text = value
             .secret_string()
-            .ok_or("INTENT_SECRETS_ARN has no string value")?;
+            .ok_or("STACKSPAN_SECRETS_ARN has no string value")?;
         Self::from_json(text)
     }
 
     fn from_json(text: &str) -> Result<Self, String> {
         let all: HashMap<String, String> = serde_json::from_str(text)
-            .map_err(|_| "INTENT_SECRETS_ARN must hold a JSON object of strings".to_string())?;
+            .map_err(|_| "STACKSPAN_SECRETS_ARN must hold a JSON object of strings".to_string())?;
         let mut secrets = HashMap::new();
         for (name, value) in all {
             if SECRET_NAMES.contains(&name.as_str()) {
