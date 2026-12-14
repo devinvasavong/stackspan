@@ -26,3 +26,19 @@ variable "web_origin" {
   type        = string
   default     = "http://localhost:3000"
 }
+
+variable "github_app_slug" {
+  description = "The GitHub App's URL name (https://github.com/apps/<slug>). Not a secret."
+  type        = string
+}
+
+variable "github_client_id" {
+  description = "The GitHub App's client ID. Not a secret; the client secret goes in Secrets Manager."
+  type        = string
+}
+
+variable "bedrock_model_id" {
+  description = "Bedrock model or inference profile for plan generation. Empty: plans come from the policy alone, and the API gets no Bedrock permission."
+  type        = string
+  default     = ""
+}

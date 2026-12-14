@@ -14,6 +14,12 @@ resource "aws_dynamodb_table" "app_state" {
     type = "S"
   }
 
+  # Webhook delivery receipts expire after seven days.
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
   point_in_time_recovery {
     enabled = true
   }
@@ -53,6 +59,17 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "evidence" {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
+# The API's secret settings, one JSON object. Terraform creates only the
+# empty secret: the values are put with the AWS CLI (see the README), so they
+# never appear in Terraform state or variables.
+resource "aws_secretsmanager_secret" "api" {
+  name                    = "${var.name_prefix}/api"
+  description             = "Intent API secrets: GitHub App client secret and private key, webhook secret, session secret."
+  recovery_window_in_days = 7
+}
+
 resource "aws_iam_role" "api" {
   name = "${var.name_prefix}-api"
 
@@ -79,7 +96,7 @@ resource "aws_iam_role_policy" "api" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect = "Allow"
         Action = [
@@ -108,8 +125,25 @@ resource "aws_iam_role_policy" "api" {
           "s3:PutObject"
         ]
         Resource = "${aws_s3_bucket.evidence.arn}/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = aws_secretsmanager_secret.api.arn
       }
-    ]
+      ],
+      # Plan generation: only when a model is configured. Cross-region
+      # inference profiles (ids like "us.anthropic…") route to the model in
+      # several regions, so both resource kinds are needed.
+      var.bedrock_model_id == "" ? [] : [{
+        Effect = "Allow"
+        Action = ["bedrock:InvokeModel"]
+        Resource = [
+          "arn:aws:bedrock:*::foundation-model/*",
+          "arn:aws:bedrock:*:${data.aws_caller_identity.current.account_id}:inference-profile/*"
+        ]
+      }]
+    )
   })
 }
 
@@ -121,14 +155,21 @@ resource "aws_lambda_function" "api" {
   architectures    = ["arm64"]
   filename         = var.lambda_zip_path
   source_code_hash = filebase64sha256(var.lambda_zip_path)
-  timeout          = 15
-  memory_size      = 256
+  # API Gateway answers after 30 seconds at most; the planner's Bedrock call
+  # is capped at 25.
+  timeout     = 30
+  memory_size = 256
 
   environment {
     variables = {
-      APP_STATE_TABLE = aws_dynamodb_table.app_state.name
-      EVIDENCE_BUCKET = aws_s3_bucket.evidence.bucket
-      APP_ENV         = "hackathon"
+      APP_STATE_TABLE    = aws_dynamodb_table.app_state.name
+      EVIDENCE_BUCKET    = aws_s3_bucket.evidence.bucket
+      APP_ENV            = "hackathon"
+      INTENT_SECRETS_ARN = aws_secretsmanager_secret.api.arn
+      GITHUB_APP_SLUG    = var.github_app_slug
+      GITHUB_CLIENT_ID   = var.github_client_id
+      WEB_ORIGIN         = var.web_origin
+      BEDROCK_MODEL_ID   = var.bedrock_model_id
     }
   }
 
@@ -139,11 +180,14 @@ resource "aws_apigatewayv2_api" "http" {
   name          = "${var.name_prefix}-http"
   protocol_type = "HTTP"
 
+  # The dashboard sends the session cookie (credentials: "include"), so the
+  # origin must be exact and credentials allowed.
   cors_configuration {
-    allow_origins = [var.web_origin]
-    allow_methods = ["GET", "POST", "OPTIONS"]
-    allow_headers = ["authorization", "content-type"]
-    max_age       = 300
+    allow_origins     = [var.web_origin]
+    allow_methods     = ["GET", "POST", "OPTIONS"]
+    allow_headers     = ["authorization", "content-type"]
+    allow_credentials = true
+    max_age           = 300
   }
 }
 

@@ -61,16 +61,29 @@ impl GitHubAppConfig {
     /// the private key from `GITHUB_APP_PRIVATE_KEY_PATH` (a `.pem` file, for
     /// local use) or `GITHUB_APP_PRIVATE_KEY` (the PEM text, for Lambda).
     pub fn from_env() -> Result<Self, GitHubError> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// The same settings, read through `get`: the API passes one that checks
+    /// AWS Secrets Manager's values before the environment.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, GitHubError> {
+        let required = |name: &'static str| {
+            get(name)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or(GitHubError::MissingConfig(name))
+        };
         Ok(Self {
             app_slug: required("GITHUB_APP_SLUG")?,
             client_id: required("GITHUB_CLIENT_ID")?,
             client_secret: Secret::new(required("GITHUB_CLIENT_SECRET")?),
-            private_key: private_key_from_env()?,
+            private_key: private_key(&required)?,
         })
     }
 }
 
-fn private_key_from_env() -> Result<AppPrivateKey, GitHubError> {
+fn private_key(
+    required: &impl Fn(&'static str) -> Result<String, GitHubError>,
+) -> Result<AppPrivateKey, GitHubError> {
     if let Ok(path) = required("GITHUB_APP_PRIVATE_KEY_PATH") {
         let pem = std::fs::read(&path).map_err(|_| GitHubError::InvalidPrivateKey)?;
         return AppPrivateKey::from_pem(&pem);
@@ -79,13 +92,6 @@ fn private_key_from_env() -> Result<AppPrivateKey, GitHubError> {
         .map_err(|_| GitHubError::MissingConfig("GITHUB_APP_PRIVATE_KEY_PATH"))?;
     // Single-line environment values often carry "\n" instead of real newlines.
     AppPrivateKey::from_pem(pem.replace("\\n", "\n").as_bytes())
-}
-
-fn required(name: &'static str) -> Result<String, GitHubError> {
-    std::env::var(name)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(GitHubError::MissingConfig(name))
 }
 
 #[cfg(test)]

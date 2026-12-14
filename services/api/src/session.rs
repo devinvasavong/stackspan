@@ -77,14 +77,14 @@ impl SessionKey {
         Ok(Self(secret.to_vec()))
     }
 
-    /// Reads `SESSION_SECRET`. Locally a missing secret falls back to a random
+    /// From `SESSION_SECRET`'s value. Locally a missing secret falls back to a random
     /// key, so sessions simply end when the server restarts. On Lambda it is
     /// required, because each instance would otherwise have its own key.
-    pub fn from_env(required: bool) -> Result<Self, String> {
-        match std::env::var("SESSION_SECRET") {
-            Ok(secret) => Self::new(secret.as_bytes()),
-            Err(_) if required => Err("SESSION_SECRET is not set".into()),
-            Err(_) => {
+    pub fn from_value(secret: Option<String>, required: bool) -> Result<Self, String> {
+        match secret.filter(|s| !s.is_empty()) {
+            Some(secret) => Self::new(secret.as_bytes()),
+            None if required => Err("SESSION_SECRET is not set".into()),
+            None => {
                 let mut bytes = [0u8; MIN_SECRET_BYTES];
                 getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
                 eprintln!("SESSION_SECRET not set: using a random key until the server restarts");

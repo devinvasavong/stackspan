@@ -3,6 +3,7 @@
 //! - As a plain local server on http://localhost:8787 otherwise (`PORT` to change).
 //!
 //! Policy versions go to DynamoDB when `APP_STATE_TABLE` is set (see store.rs).
+//! Secret settings come from AWS Secrets Manager on Lambda (see settings.rs).
 
 mod analysis;
 mod collector;
@@ -11,6 +12,7 @@ mod onboarding;
 mod planner;
 mod routes;
 mod session;
+mod settings;
 mod store;
 mod webhook;
 
@@ -69,7 +71,15 @@ async fn main() -> Result<(), lambda_http::Error> {
         }
     }
 
-    let github = match GitHubAppConfig::from_env() {
+    // Secret values from Secrets Manager on Lambda; the environment otherwise.
+    let settings = settings::Settings::load().await?;
+    if !settings.secret_names().is_empty() {
+        println!(
+            "from Secrets Manager: {}",
+            settings.secret_names().join(", ")
+        );
+    }
+    let github = match GitHubAppConfig::from_lookup(|name| settings.get(name)) {
         Ok(config) => Some(GitHub {
             config,
             client: GitHubClient::new()?,
@@ -79,8 +89,10 @@ async fn main() -> Result<(), lambda_http::Error> {
             None
         }
     };
-    let session_key = SessionKey::from_env(on_lambda)?;
-    let web_origin = std::env::var("WEB_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
+    let session_key = SessionKey::from_value(settings.get("SESSION_SECRET"), on_lambda)?;
+    let web_origin = settings
+        .get("WEB_ORIGIN")
+        .unwrap_or_else(|| "http://localhost:3000".into());
     let web_origin =
         HeaderValue::from_str(&web_origin).map_err(|_| "WEB_ORIGIN is not a valid origin")?;
     let store = Store::from_env(on_lambda).await?;
@@ -90,8 +102,8 @@ async fn main() -> Result<(), lambda_http::Error> {
         session_key,
         store,
         web_origin,
-        webhook_secret: std::env::var("GITHUB_WEBHOOK_SECRET")
-            .ok()
+        webhook_secret: settings
+            .get("GITHUB_WEBHOOK_SECRET")
             .filter(|secret| !secret.is_empty())
             .map(String::into_bytes),
         planner: planner::Planner::from_env().await,

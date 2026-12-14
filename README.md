@@ -134,15 +134,27 @@ References: [AWS announcement](https://aws.amazon.com/blogs/aws/aws-builds-new-p
    ```
 
 3. Configure local AWS credentials using your normal AWS CLI profile workflow.
-4. Initialize and review a plan before applying:
+4. Initialize and review a plan before applying. The GitHub App's slug and client ID aren't secrets, so they are Terraform variables; set `bedrock_model_id` to plan with a model (it also grants the API `bedrock:InvokeModel`; leave it out to plan from the policy alone):
 
    ```sh
    terraform -chdir=infra/terraform init
-   terraform -chdir=infra/terraform plan
-   terraform -chdir=infra/terraform apply
+   terraform -chdir=infra/terraform plan -var github_app_slug=<slug> -var github_client_id=<client id> \
+     -var web_origin=<dashboard origin> -var bedrock_model_id=<model or inference profile>
+   terraform -chdir=infra/terraform apply   # same -var flags
    ```
 
-The default Lambda artifact path is `target/lambda/intent-api/bootstrap.zip`. Override it with `-var lambda_zip_path=...` if your build output differs. Set `-var web_origin=...` to the exact deployed web origin before enabling browser requests from Amplify.
+5. Put the API's secrets into the Secrets Manager secret Terraform created. Terraform makes only the empty secret, so the values never enter Terraform state. The script reads them from `services/api/.env` (`GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, `SESSION_SECRET`, which is required on Lambda) and the `.pem` file at `GITHUB_APP_PRIVATE_KEY_PATH`, and pipes them to the AWS CLI without printing them:
+
+   ```sh
+   scripts/put-api-secret.sh "$(terraform -chdir=infra/terraform output -raw api_secret_arn)"
+   ```
+
+   The function reads the secret when an instance starts (`INTENT_SECRETS_ARN`), and only those four names; anything else in the secret is ignored. If the secret can't be read, the function fails to start rather than running half-configured. After changing the secret, apply again with a rebuilt function so new instances start.
+6. In the GitHub App's settings, set the webhook URL to the `github_webhook_url` output, and the callback and setup URLs to the deployed API.
+
+The default Lambda artifact path is `target/lambda/intent-api/bootstrap.zip`. Override it with `-var lambda_zip_path=...` if your build output differs. `web_origin` must be the exact dashboard origin: the API's CORS allows only it, with credentials, because the dashboard sends the session cookie.
+
+Planning, dispatch and result collection run in the background after a webhook is answered. On Lambda the instance can freeze once the response is sent, so that work can stop partway; moving it to a queue-driven worker is still to do. Until then the run page's polling and the **Dispatch** button recover a stalled run.
 
 Terraform creates an Amplify app without a connected Git repository or branch. After publishing this repository, connect its `apps/web` app root and create the branch in Amplify. The app ID and domain are Terraform outputs.
 

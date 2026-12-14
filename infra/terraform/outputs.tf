@@ -22,3 +22,13 @@ output "evidence_bucket" {
   description = "Private S3 bucket for release evidence."
   value       = aws_s3_bucket.evidence.bucket
 }
+
+output "api_secret_arn" {
+  description = "Secrets Manager secret for the API's secret settings. Put its value with the AWS CLI (see the README)."
+  value       = aws_secretsmanager_secret.api.arn
+}
+
+output "github_webhook_url" {
+  description = "Set this as the GitHub App's webhook URL."
+  value       = "${aws_apigatewayv2_stage.default.invoke_url}webhooks/github"
+}
