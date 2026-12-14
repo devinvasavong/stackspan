@@ -7,10 +7,19 @@ use crate::app_auth::{InstallationToken, app_jwt};
 use crate::{GitHubAppConfig, GitHubError, Installation, Repository, Secret};
 
 const PER_PAGE: usize = 100;
+/// The Actions variables endpoint returns at most 30 per page.
+const VARIABLES_PER_PAGE: usize = 30;
 /// Upper bound on pages fetched for one list, so a huge account can't stall a request.
 const MAX_PAGES: usize = 10;
 /// Largest file `read_text_file` accepts.
 const MAX_TEXT_FILE_BYTES: usize = 64 * 1024;
+
+/// One GitHub Actions variable. Variables are plain configuration, not secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RepositoryVariable {
+    pub name: String,
+    pub value: String,
+}
 
 /// A GitHub user access token. It is used once during the install callback
 /// and never stored.
@@ -118,7 +127,9 @@ impl GitHubClient {
         }
 
         for page in 1..=MAX_PAGES {
-            let Page { installations } = self.get(&token.0, "user/installations", page).await?;
+            let Page { installations } = self
+                .get(&token.0, "user/installations", page, PER_PAGE)
+                .await?;
             let count = installations.len();
             if let Some(found) = installations.into_iter().find(|i| i.id == installation_id) {
                 return Ok(found);
@@ -144,7 +155,7 @@ impl GitHubClient {
         let path = format!("user/installations/{installation_id}/repositories");
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
-            let Page { repositories } = self.get(&token.0, &path, page).await?;
+            let Page { repositories } = self.get(&token.0, &path, page, PER_PAGE).await?;
             let count = repositories.len();
             all.extend(repositories);
             if count < PER_PAGE {
@@ -163,6 +174,32 @@ impl GitHubClient {
         installation_id: u64,
         repository_id: u64,
     ) -> Result<InstallationToken, GitHubError> {
+        let permissions = serde_json::json!({ "contents": "read" });
+        self.repository_token(config, installation_id, repository_id, permissions)
+            .await
+    }
+
+    /// An installation token that can only read one repository's Actions
+    /// variables. GitHub refuses it (422) until the app has the Variables
+    /// permission and the installation has accepted it.
+    pub async fn repository_variables_token(
+        &self,
+        config: &GitHubAppConfig,
+        installation_id: u64,
+        repository_id: u64,
+    ) -> Result<InstallationToken, GitHubError> {
+        let permissions = serde_json::json!({ "variables": "read" });
+        self.repository_token(config, installation_id, repository_id, permissions)
+            .await
+    }
+
+    async fn repository_token(
+        &self,
+        config: &GitHubAppConfig,
+        installation_id: u64,
+        repository_id: u64,
+        permissions: serde_json::Value,
+    ) -> Result<InstallationToken, GitHubError> {
         #[derive(Deserialize)]
         struct TokenResponse {
             token: String,
@@ -177,7 +214,7 @@ impl GitHubClient {
             .bearer_auth(jwt.expose())
             .json(&serde_json::json!({
                 "repository_ids": [repository_id],
-                "permissions": { "contents": "read" },
+                "permissions": permissions,
             }))
             .send()
             .await?;
@@ -190,6 +227,39 @@ impl GitHubClient {
         }
         let TokenResponse { token } = response.json().await?;
         Ok(InstallationToken(Secret::new(token)))
+    }
+
+    /// The repository's GitHub Actions variables (not secrets), by name.
+    pub async fn repository_variables(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+    ) -> Result<Vec<RepositoryVariable>, GitHubError> {
+        #[derive(Deserialize)]
+        struct Page {
+            variables: Vec<RepositoryVariable>,
+        }
+
+        let (owner, name) = full_name
+            .split_once('/')
+            .ok_or_else(|| GitHubError::InvalidRepositoryName(full_name.to_owned()))?;
+        if [owner, name]
+            .iter()
+            .any(|part| part.is_empty() || part.contains(['/', '?', '#', '%']) || *part == "..")
+        {
+            return Err(GitHubError::InvalidRepositoryName(full_name.to_owned()));
+        }
+        let path = format!("repos/{owner}/{name}/actions/variables");
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let Page { variables } = self.get(&token.0, &path, page, VARIABLES_PER_PAGE).await?;
+            let count = variables.len();
+            all.extend(variables);
+            if count < VARIABLES_PER_PAGE {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     /// Whether `path` is a file on `git_ref` (a branch name) of `full_name`.
@@ -307,10 +377,11 @@ impl GitHubClient {
         token: &Secret,
         path: &str,
         page: usize,
+        per_page: usize,
     ) -> Result<T, GitHubError> {
         let mut url = self.api_base.join(path).expect("valid path");
         url.query_pairs_mut()
-            .append_pair("per_page", &PER_PAGE.to_string())
+            .append_pair("per_page", &per_page.to_string())
             .append_pair("page", &page.to_string());
         let response = self
             .http

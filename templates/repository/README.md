@@ -50,11 +50,11 @@ A missing script fails the check instead of passing with nothing run.
    ```
 
    Give it only `amplify:StartJob` and `amplify:GetJob` on `arn:aws:amplify:REGION:ACCOUNT_ID:apps/APP_ID/branches/BRANCH/jobs/*`.
-3. In the repository's **Settings → Secrets and variables → Actions → Variables**, add `INTENT_AWS_REGION`, `INTENT_PREVIEW_ROLE_ARN`, `INTENT_AMPLIFY_APP_ID`, `INTENT_AMPLIFY_BRANCH`, `INTENT_PREVIEW_URL`, and optionally `INTENT_HEALTH_PATH`. These are variables, not secrets: none of them grants access alone.
+3. Save the preview target in Intent (Previews → Preview target). It lists the exact values to set, and checks them once set. In the repository's **Settings → Secrets and variables → Actions → Variables**, add `INTENT_AWS_REGION`, `INTENT_PREVIEW_ROLE_ARN`, `INTENT_AMPLIFY_APP_ID`, `INTENT_AMPLIFY_BRANCH`, `INTENT_PREVIEW_URL`, and optionally `INTENT_HEALTH_PATH`. These are variables, not secrets: none of them grants access alone.
 
 ## GitHub App permissions
 
-Checking that these files exist needs **Contents: Read-only**. Starting the workflows needs **Actions: Read and write**, which comes with the dispatch step. Accept the new permission on the installation when GitHub asks.
+Checking that these files exist needs **Contents: Read-only**. Checking the preview variables needs **Variables: Read-only**. Starting the workflows needs **Actions: Read and write**, which comes with the dispatch step. Accept the new permission on the installation when GitHub asks.
 
 ## Protect the trusted files
 

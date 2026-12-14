@@ -12,7 +12,14 @@ export const metadata: Metadata = { title: "Previews" };
 export default function PreviewsPage() {
   return (
     <>
-      <PageHeader title="Previews" />
+      <PageHeader
+        title="Previews"
+        actions={
+          <Link className="button button-secondary" href={routes.previewTarget}>
+            Preview target
+          </Link>
+        }
+      />
       <section className="card" aria-labelledby="page-title">
         <div className="table-scroll" role="region" aria-label="Preview deployments" tabIndex={0}>
           <table className="table">

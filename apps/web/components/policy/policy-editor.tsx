@@ -6,6 +6,7 @@ import { api, type LimitName, type PolicyDocument, type PolicyIssue, type Policy
 import { routes } from "@/lib/routes";
 import { Card } from "../ui/card";
 import { PageHeader } from "../ui/page-header";
+import { FieldIssues } from "../ui/field-issues";
 import { Notice } from "../ui/notice";
 import { Badge } from "../ui/status";
 import { toast } from "../ui/toast";
@@ -461,38 +462,6 @@ function SaveOutcome({ outcome, onFocusField }: { outcome: Outcome; onFocusField
     );
   }
   return null;
-}
-
-/**
- * Renders a field and the issues the API reported for it. The child gets the
- * id of the messages (for aria-describedby) and whether any is an error.
- */
-function FieldIssues({
-  field,
-  issues,
-  children,
-}: {
-  field: string;
-  issues: PolicyIssue[];
-  children: (describedBy: string | undefined, invalid: boolean) => ReactNode;
-}) {
-  const id = `issues-${field.replace(/[^a-z0-9_-]/gi, "-")}`;
-  const invalid = issues.some((i) => i.severity === "error");
-  return (
-    <div className="field-with-issues">
-      {children(issues.length > 0 ? id : undefined, invalid)}
-      {issues.length > 0 && (
-        <div id={id}>
-          {issues.map((issue) => (
-            <p key={issue.message} className={issue.severity === "error" ? "field-error" : "field-warning"}>
-              {issue.severity === "warning" && <span className="visually-hidden">Warning: </span>}
-              {issue.message}
-            </p>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 /** Sorts `items` in the order their keys appear in `order`, without duplicates. */

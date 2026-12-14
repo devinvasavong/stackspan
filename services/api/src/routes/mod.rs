@@ -1,6 +1,8 @@
 mod emulator;
 mod github;
 mod policies;
+mod preview;
+mod webhooks;
 
 use axum::http::StatusCode;
 use axum::http::{Method, header};
@@ -29,6 +31,10 @@ pub fn router(state: AppState) -> Router {
         .route("/github/setup", get(github::setup_callback))
         .route("/github/templates", get(github::recheck_templates))
         .route("/session", get(policies::session))
+        .route("/webhooks/github", post(webhooks::receive))
+        // Also under /api, a common prefix for the URL in the App's settings.
+        .route("/api/webhooks/github", post(webhooks::receive))
+        .route("/repositories/{id}/events", get(webhooks::last_event))
         .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),
@@ -36,6 +42,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/repositories/{id}/policies/validate",
             post(policies::validate),
+        )
+        .route(
+            "/repositories/{id}/preview-target",
+            get(preview::show).post(preview::save),
+        )
+        .route(
+            "/repositories/{id}/preview-target/variables",
+            get(preview::variables),
         )
         .fallback(not_found)
         .layer(cors)
@@ -98,8 +112,9 @@ mod tests {
             github,
             secure_cookies: true,
             session_key: session_key(),
-            policies: Default::default(),
+            store: Default::default(),
             web_origin: HeaderValue::from_static("http://localhost:3000"),
+            webhook_secret: Some(WEBHOOK_SECRET.to_vec()),
         })))
     }
 
@@ -150,6 +165,7 @@ mod tests {
         response.headers()[header::LOCATION].to_str().unwrap()
     }
 
+    const WEBHOOK_SECRET: &[u8] = b"webhook-test-secret";
     const CONNECT_PAGE: &str = "http://localhost:3000/repositories/connect?result=";
 
     #[tokio::test]
@@ -373,6 +389,191 @@ mod tests {
                 ".github/workflows/intent-preview.yml"
             ]
         );
+    }
+
+    /// Step 4: save a preview target and compare the repository's variables.
+    #[tokio::test]
+    async fn pull_request_events_are_verified_deduplicated_and_superseded() {
+        use crate::webhook::tests::{payload, sign};
+
+        let (_github, app) = mock_github().await;
+        let session = install(&app).await;
+        let deliver =
+            |id: &'static str, event: &'static str, body: Vec<u8>, signature: Option<String>| {
+                let app = app.clone();
+                async move {
+                    let signature = signature.unwrap_or_else(|| sign(WEBHOOK_SECRET, &body));
+                    // Both paths reach the same handler; alternate to cover each.
+                    let path = if id.ends_with('1') {
+                        "/api/webhooks/github"
+                    } else {
+                        "/webhooks/github"
+                    };
+                    let request = Request::post(path)
+                        .header("x-github-event", event)
+                        .header("x-github-delivery", id)
+                        .header("x-hub-signature-256", signature)
+                        .body(Body::from(body))
+                        .unwrap();
+                    app.oneshot(request).await.unwrap()
+                }
+            };
+        const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let before =
+            json_body(get(app.clone(), "/repositories/7/events", Some(&session)).await).await;
+        assert_eq!(before["last_event"], serde_json::Value::Null);
+        assert_eq!(before["webhooks_configured"], true);
+
+        // A forged signature is refused and changes nothing.
+        let forged = deliver(
+            "d-0",
+            "pull_request",
+            payload("opened", 3, A),
+            Some(sign(b"wrong", b"x")),
+        )
+        .await;
+        assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
+
+        assert_eq!(
+            deliver("d-ping", "ping", b"{}".to_vec(), None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let opened =
+            json_body(deliver("d-1", "pull_request", payload("opened", 3, A), None).await).await;
+        assert_eq!(
+            (opened["status"].as_str(), opened["head_sha"].as_str()),
+            (Some("recorded"), Some(A))
+        );
+
+        // The same delivery again is acknowledged, not applied twice.
+        let again =
+            json_body(deliver("d-1", "pull_request", payload("opened", 3, A), None).await).await;
+        assert_eq!(again["status"], "duplicate");
+
+        let pushed =
+            json_body(deliver("d-2", "pull_request", payload("synchronize", 3, B), None).await)
+                .await;
+        assert_eq!(pushed["superseded"], A);
+        let labeled =
+            json_body(deliver("d-3", "pull_request", payload("labeled", 3, B), None).await).await;
+        assert_eq!(labeled["status"], "ignored");
+
+        let after =
+            json_body(get(app.clone(), "/repositories/7/events", Some(&session)).await).await;
+        assert_eq!(after["last_event"]["event"]["head_sha"], B);
+        assert_eq!(after["last_event"]["superseded"], A);
+        assert_eq!(
+            get(app, "/repositories/8/events", Some(&session))
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_target_end_to_end() {
+        use serde_json::json;
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let (github, app) = mock_github().await;
+        let session = install(&app).await;
+        let uri = "/repositories/7/preview-target";
+
+        let empty = json_body(get(app.clone(), uri, Some(&session)).await).await;
+        assert_eq!(empty["target"], serde_json::Value::Null);
+        assert_eq!(empty["starter"]["branch"], "intent-preview");
+        assert_eq!(empty["default_branch"], "main");
+
+        // The repository's default branch is refused, with the field named.
+        let mut target = json!({
+            "region": "us-west-2",
+            "amplify_app_id": "d1a2b3c4d5e6f7",
+            "branch": "main",
+            "role_arn": "arn:aws:iam::123456789012:role/intent-preview",
+            "health_path": "/api/health",
+        });
+        let refused = post(&app, uri, &session, json!({ "target": target })).await;
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(json_body(refused).await["issues"][0]["field"], "branch");
+
+        // Before the app has the Variables permission, GitHub refuses the token.
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .and(body_partial_json(
+                json!({ "permissions": { "variables": "read" } }),
+            ))
+            .respond_with(ResponseTemplate::new(422))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&github)
+            .await;
+        target["branch"] = json!("intent-preview");
+        let saved = post(&app, uri, &session, json!({ "target": target })).await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let saved = json_body(saved).await;
+        assert_eq!(
+            saved["target"]["preview_url"],
+            "https://intent-preview.d1a2b3c4d5e6f7.amplifyapp.com"
+        );
+        assert_eq!(saved["target"]["updated_by"], "octo-maintainer");
+        assert_eq!(saved["variables"]["status"], "missing_permission");
+
+        // With the permission, and one variable set to something else.
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .and(body_partial_json(
+                json!({ "permissions": { "variables": "read" } }),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "vars" })))
+            .with_priority(1)
+            .mount(&github)
+            .await;
+        let variables = |region: &str| {
+            json!({ "total_count": 2, "variables": [
+                { "name": "INTENT_AWS_REGION", "value": region },
+                { "name": "INTENT_AMPLIFY_APP_ID", "value": "d1a2b3c4d5e6f7" },
+            ]})
+        };
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/storefront/actions/variables"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(variables("us-east-1")))
+            .up_to_n_times(1)
+            .mount(&github)
+            .await;
+        let check =
+            json_body(get(app.clone(), &format!("{uri}/variables"), Some(&session)).await).await;
+        assert_eq!(check["variables"]["status"], "checked");
+        assert_eq!(check["variables"]["ready"], false);
+        let region = &check["variables"]["variables"][0];
+        assert_eq!(
+            (&region["name"], &region["actual"], &region["matches"]),
+            (
+                &json!("INTENT_AWS_REGION"),
+                &json!("us-east-1"),
+                &json!(false)
+            )
+        );
+
+        // The saved target comes back on the next load.
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/storefront/actions/variables"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(variables("us-west-2")))
+            .mount(&github)
+            .await;
+        let loaded = json_body(get(app.clone(), uri, Some(&session)).await).await;
+        assert_eq!(loaded["target"]["branch"], "intent-preview");
+        assert_eq!(loaded["target"]["valid"], true);
+        let statuses = loaded["variables"]["variables"].as_array().unwrap();
+        assert_eq!(statuses.iter().filter(|v| v["matches"] == true).count(), 2);
+
+        // Another repository's target is out of reach.
+        let other = get(app, "/repositories/8/preview-target", Some(&session)).await;
+        assert_eq!(other.status(), StatusCode::FORBIDDEN);
     }
 
     /// Step 3: load, validate and save policy versions.

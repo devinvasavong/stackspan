@@ -6,7 +6,7 @@ import { IconCheck } from "@/components/icons";
 import { Notice, type NoticeTone } from "@/components/ui/notice";
 import { StatusIcon } from "@/components/ui/status";
 import { toast } from "@/components/ui/toast";
-import { api, type Session, type TemplateCheck } from "@/lib/api";
+import { api, type PreviewTarget, type ReceivedEvent, type Session, type TemplateCheck, type VariablesCheck } from "@/lib/api";
 import { apiUrl, routes } from "@/lib/routes";
 
 const installUrl = apiUrl("github/install");
@@ -87,6 +87,16 @@ const RESULTS: Record<string, { tone: NoticeTone; title: string; body: ReactNode
 
 type Policy = { kind: "loading" } | { kind: "none" } | { kind: "saved"; version: number } | { kind: "error"; message: string };
 
+type Target =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "loaded"; target: PreviewTarget | null; variables: VariablesCheck | null };
+
+type Events =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "loaded"; configured: boolean; last: ReceivedEvent | null };
+
 type Load =
   | { kind: "loading" }
   | { kind: "unreachable" }
@@ -103,6 +113,9 @@ export function ConnectSteps({ result }: { result?: string }) {
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [policy, setPolicy] = useState<Policy>({ kind: "loading" });
+  const [target, setTarget] = useState<Target>({ kind: "loading" });
+  const [events, setEvents] = useState<Events>({ kind: "loading" });
+  const [listening, setListening] = useState(false);
   const [notice, setNotice] = useState<string | null>(result ?? null);
   const run = useRef(0);
 
@@ -116,13 +129,26 @@ export function ConnectSteps({ result }: { result?: string }) {
       return;
     }
     setLoad({ kind: "connected", session: session.data });
-    const [check, listing] = await Promise.all([api.templates(), api.policies(session.data.repository_id)]);
+    const [check, listing, preview, received] = await Promise.all([
+      api.templates(),
+      api.policies(session.data.repository_id),
+      api.previewTarget(session.data.repository_id),
+      api.events(session.data.repository_id),
+    ]);
     if (id !== run.current) return;
     setTemplates(check.ok ? check.data.templates : { status: "unavailable", message: check.data.message });
     setCheckedAt(new Date());
     if (!listing.ok) setPolicy({ kind: "error", message: listing.data.message });
     else if (listing.data.versions.length === 0) setPolicy({ kind: "none" });
     else setPolicy({ kind: "saved", version: listing.data.versions[0].version });
+    setTarget(
+      preview.ok ? { kind: "loaded", target: preview.data.target, variables: preview.data.variables } : { kind: "error", message: preview.data.message },
+    );
+    setEvents(
+      received.ok
+        ? { kind: "loaded", configured: received.data.webhooks_configured, last: received.data.last_event }
+        : { kind: "error", message: received.data.message },
+    );
   }, []);
 
   useEffect(() => {
@@ -239,13 +265,115 @@ export function ConnectSteps({ result }: { result?: string }) {
     );
   }
 
-  const later = (title: string, body: string): Step => ({ title, body, state: "waiting", action: <Pending label="Waiting" /> });
+  const policyDone = ready && policy.kind === "saved";
+  const saved = target.kind === "loaded" && target.target?.valid ? target.target : null;
+  const variables = target.kind === "loaded" ? target.variables : null;
+  const targetDone = saved !== null && variables?.status === "checked" && variables.ready;
+  const step4: Step = {
+    title: "Configure the preview target",
+    body: "Pick an isolated AWS Amplify app and a role that can only deploy previews. Intent never holds AWS credentials.",
+    state: !policyDone ? "waiting" : targetDone ? "done" : "current",
+    action: !policyDone ? (
+      <Pending label="Waiting" />
+    ) : target.kind === "loading" ? (
+      <Pending label="Checking" />
+    ) : (
+      <Link className={`button ${targetDone ? "button-secondary" : "button-primary"}`} href={routes.previewTarget}>
+        {targetDone ? "Edit target" : saved ? "Finish setup" : "Configure target"}
+      </Link>
+    ),
+  };
+  if (policyDone && target.kind === "error") {
+    step4.body = (
+      <Notice compact tone="danger" title="The preview target couldn't be read">
+        {target.message}
+      </Notice>
+    );
+  } else if (policyDone && saved) {
+    if (targetDone) {
+      step4.body = (
+        <>
+          Previews deploy to <code>{saved.preview_url}</code>.
+        </>
+      );
+    } else if (variables?.status === "checked") {
+      const unset = variables.variables.filter((v) => !v.matches).length;
+      step4.body = `Target saved. ${unset === 1 ? "1 repository variable still needs" : `${unset} repository variables still need`} setting.`;
+    } else if (variables?.status === "missing_permission") {
+      step4.body = "Target saved. Give the GitHub App read access to repository variables so Intent can check them.";
+    } else {
+      step4.body = "Target saved. The repository variables couldn't be checked; open the target to try again.";
+    }
+  }
+
+  async function checkEvents() {
+    if (!session || listening) return;
+    setListening(true);
+    const response = await api.events(session.repository_id);
+    setListening(false);
+    if (!response.ok) {
+      setEvents({ kind: "error", message: response.data.message });
+      return;
+    }
+    const arrived = response.data.last_event && !(events.kind === "loaded" && events.last);
+    setEvents({ kind: "loaded", configured: response.data.webhooks_configured, last: response.data.last_event });
+    if (arrived) toast("Pull request event received. Setup is complete.");
+  }
+
+  const last = events.kind === "loaded" ? events.last : null;
+  const step5: Step = {
+    title: "Enable pull request events",
+    body: "New pull requests and pushes start runs against the exact commit.",
+    state: !targetDone ? "waiting" : last ? "done" : "current",
+    action: !targetDone ? (
+      <Pending label="Waiting" />
+    ) : events.kind === "loading" ? (
+      <Pending label="Checking" />
+    ) : last ? null : (
+      <button type="button" className="button button-secondary" onClick={checkEvents} aria-disabled={listening || undefined}>
+        {listening ? <span className="button-spinner" aria-hidden="true" /> : null}
+        {listening ? "Checking…" : "Check again"}
+      </button>
+    ),
+  };
+  if (targetDone && events.kind === "error") {
+    step5.body = (
+      <Notice compact tone="danger" title="Couldn't check for events">
+        {events.message}
+      </Notice>
+    );
+  } else if (targetDone && last) {
+    step5.body = (
+      <>
+        Last event: pull request #{last.event.number} {last.event.action} at <code>{last.event.head_sha.slice(0, 7)}</code>
+        {last.superseded ? (
+          <>
+            , replacing <code>{last.superseded.slice(0, 7)}</code>
+          </>
+        ) : null}
+        .
+      </>
+    );
+  } else if (targetDone && events.kind === "loaded" && !events.configured) {
+    step5.body = (
+      <Notice compact tone="warning" title="The API has no webhook secret">
+        Set <code>GITHUB_WEBHOOK_SECRET</code> in <code>services/api/.env</code> to the GitHub App&apos;s webhook secret, then restart the API.
+      </Notice>
+    );
+  } else if (targetDone) {
+    step5.body = (
+      <>
+        In the GitHub App&apos;s settings, set the webhook URL to the API&apos;s <code>/webhooks/github</code> and subscribe to{" "}
+        <strong>Pull request</strong> events. Then open a pull request or push to one, and check again.
+      </>
+    );
+  }
   const steps = [
     step1,
     step2,
     step3,
-    later("Configure the preview target", "Pick an isolated AWS Amplify app. No production credentials."),
-    later("Enable pull request events", "New pull requests and pushes start runs against the exact commit."),
+    step4,
+    step5,
   ];
 
   return (

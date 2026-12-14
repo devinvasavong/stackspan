@@ -1,0 +1,168 @@
+//! GitHub webhook deliveries (PRD FR-02): signature check and the parts of a
+//! `pull_request` event a run needs. No I/O here, so all of it is unit tested.
+
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+/// True when `header` (`X-Hub-Signature-256`, `sha256=<hex>`) is the HMAC of
+/// `body` under `secret`. The comparison runs in constant time.
+pub fn signature_matches(secret: &[u8], body: &[u8], header: &str) -> bool {
+    let Some(expected) = header.strip_prefix("sha256=").and_then(decode_hex) else {
+        return false;
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes any key length");
+    mac.update(body);
+    mac.verify_slice(&expected).is_ok()
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() != 64 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// A pull request update that starts a run against `head_sha`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequestEvent {
+    pub repository_id: u64,
+    pub repository: String,
+    pub number: u64,
+    pub action: String,
+    pub title: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub sender: String,
+}
+
+/// What a `pull_request` delivery means for Intent.
+#[derive(Debug, PartialEq)]
+pub enum PullRequestDelivery {
+    /// New code to check: opened, pushed to, reopened or marked ready.
+    Run(Box<PullRequestEvent>),
+    /// Any other action (labeled, closed, …): acknowledged, nothing to do.
+    Ignored(String),
+}
+
+/// Actions that put a new head commit in front of reviewers.
+const RUN_ACTIONS: [&str; 4] = ["opened", "synchronize", "reopened", "ready_for_review"];
+
+#[derive(Deserialize)]
+struct Payload {
+    action: String,
+    pull_request: PullRequest,
+    repository: Repository,
+    sender: Login,
+}
+#[derive(Deserialize)]
+struct PullRequest {
+    number: u64,
+    title: String,
+    head: Head,
+}
+#[derive(Deserialize)]
+struct Head {
+    sha: String,
+    #[serde(rename = "ref")]
+    branch: String,
+}
+#[derive(Deserialize)]
+struct Repository {
+    id: u64,
+    full_name: String,
+}
+#[derive(Deserialize)]
+struct Login {
+    login: String,
+}
+
+/// Parses a `pull_request` payload. `None` when it isn't one, or the head SHA
+/// isn't a full 40-character commit id (a run must pin an exact commit).
+pub fn parse_pull_request(body: &[u8]) -> Option<PullRequestDelivery> {
+    let payload: Payload = serde_json::from_slice(body).ok()?;
+    let sha = &payload.pull_request.head.sha;
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if !RUN_ACTIONS.contains(&payload.action.as_str()) {
+        return Some(PullRequestDelivery::Ignored(payload.action));
+    }
+    Some(PullRequestDelivery::Run(Box::new(PullRequestEvent {
+        repository_id: payload.repository.id,
+        repository: payload.repository.full_name,
+        number: payload.pull_request.number,
+        action: payload.action,
+        title: payload.pull_request.title,
+        head_sha: sha.to_ascii_lowercase(),
+        head_ref: payload.pull_request.head.branch,
+        sender: payload.sender.login,
+    })))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn sign(secret: &[u8], body: &[u8]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
+        mac.update(body);
+        let bytes = mac.finalize().into_bytes();
+        format!(
+            "sha256={}",
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        )
+    }
+
+    pub fn payload(action: &str, number: u64, sha: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "action": action,
+            "pull_request": { "number": number, "title": "Add search", "head": { "sha": sha, "ref": "feature/search" } },
+            "repository": { "id": 7, "full_name": "octo/app" },
+            "sender": { "login": "octo" },
+            "installation": { "id": 1 }
+        }))
+        .unwrap()
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn only_the_right_secret_and_body_match() {
+        let body = payload("opened", 1, SHA);
+        let header = sign(b"s3cret", &body);
+        assert!(signature_matches(b"s3cret", &body, &header));
+        assert!(!signature_matches(b"other", &body, &header));
+        assert!(!signature_matches(b"s3cret", b"{}", &header));
+        assert!(!signature_matches(
+            b"s3cret",
+            &body,
+            &header.replace("sha256=", "sha1=")
+        ));
+        assert!(!signature_matches(b"s3cret", &body, "sha256=zz"));
+        assert!(!signature_matches(b"s3cret", &body, ""));
+    }
+
+    #[test]
+    fn run_actions_pin_the_head_commit() {
+        let Some(PullRequestDelivery::Run(event)) =
+            parse_pull_request(&payload("synchronize", 4, SHA))
+        else {
+            panic!("synchronize starts a run");
+        };
+        assert_eq!(
+            (event.repository_id, event.number, event.head_sha.as_str()),
+            (7, 4, SHA)
+        );
+        assert_eq!(event.head_ref, "feature/search");
+        assert_eq!(
+            parse_pull_request(&payload("labeled", 4, SHA)),
+            Some(PullRequestDelivery::Ignored("labeled".into()))
+        );
+        assert_eq!(parse_pull_request(&payload("opened", 4, "abc123")), None);
+        assert_eq!(parse_pull_request(b"{\"zen\":\"hi\"}"), None);
+    }
+}

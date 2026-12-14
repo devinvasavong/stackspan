@@ -57,6 +57,48 @@ export type TemplateCheck =
     }
   | { status: "unavailable"; message: string };
 
+/** `intent_core::preview_target::PreviewTargetInput`: what the step 4 form edits. */
+export type PreviewTargetInput = {
+  region: string;
+  amplify_app_id: string;
+  branch: string;
+  role_arn: string;
+  health_path: string;
+};
+
+export type TargetField = keyof PreviewTargetInput;
+
+/** A saved target. `preview_url` is derived by the API; null when it no longer validates. */
+export type PreviewTarget = PreviewTargetInput & {
+  preview_url: string | null;
+  updated_by: string;
+  updated_at: number;
+  valid: boolean;
+};
+
+export type VariableStatus = { name: string; expected: string; actual: string | null; matches: boolean };
+
+export type VariablesCheck =
+  | { status: "checked"; ready: boolean; variables: VariableStatus[] }
+  | { status: "missing_permission"; message: string }
+  | { status: "unavailable"; message: string };
+
+export type PreviewTargetListing = {
+  repository: string;
+  default_branch: string;
+  target: PreviewTarget | null;
+  issues: PolicyIssue[];
+  variables: VariablesCheck | null;
+  starter: PreviewTargetInput;
+  production_branches: string[];
+};
+
+export type ReceivedEvent = {
+  event: { repository: string; number: number; action: string; title: string; head_sha: string; head_ref: string; sender: string };
+  received_at: number;
+  superseded: string | null;
+};
+
 /** A response the caller has to handle: the status and the parsed JSON body. */
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; status: number; data: ApiError };
 
@@ -90,7 +132,16 @@ async function call<T>(path: string, init?: { method: "POST"; body: unknown }): 
 }
 
 export const api = {
+  previewTarget: (repositoryId: number) => call<PreviewTargetListing>(`repositories/${repositoryId}/preview-target`),
+  savePreviewTarget: (repositoryId: number, target: PreviewTargetInput) =>
+    call<{ target: PreviewTarget; issues: PolicyIssue[]; variables: VariablesCheck | null }>(`repositories/${repositoryId}/preview-target`, {
+      method: "POST",
+      body: { target },
+    }),
+  previewVariables: (repositoryId: number) => call<{ variables: VariablesCheck | null }>(`repositories/${repositoryId}/preview-target/variables`),
   session: () => call<Session>("session"),
+  events: (repositoryId: number) =>
+    call<{ webhooks_configured: boolean; last_event: ReceivedEvent | null }>(`repositories/${repositoryId}/events`),
   templates: () => call<{ repository: string; templates: TemplateCheck }>("github/templates"),
   policies: (repositoryId: number) => call<PolicyListing>(`repositories/${repositoryId}/policies`),
   savePolicy: (repositoryId: number, expectedVersion: number | null, policy: PolicyDocument) =>

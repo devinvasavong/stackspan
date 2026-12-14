@@ -54,6 +54,7 @@ export const navigation: NavGroup[] = [
 /** Labels for breadcrumb segments that are not top-level nav items. */
 export const segmentLabels: Record<string, string> = {
   connect: "Connect",
+  target: "Preview target",
 };
 
 export function isCurrent(pathname: string, href: string) {

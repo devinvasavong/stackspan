@@ -8,6 +8,8 @@ use intent_core::release_policy::{PolicyDocument, PolicyIssue};
 use intent_github::GitHubError;
 use serde::Serialize;
 
+use intent_core::preview_target::{PreviewTarget, VariableStatus, compare_variables};
+
 use crate::GitHub;
 use crate::session::OnboardingSession;
 
@@ -156,6 +158,71 @@ pub async fn read_repository_policy(
                 session.repository
             );
             RepositoryPolicyFile::Unavailable {
+                message: explain(&error),
+            }
+        }
+    }
+}
+
+/// Step 4: whether the repository's Actions variables match the preview target,
+/// as sent to the browser.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum VariablesCheck {
+    /// `ready` is true when every variable matches.
+    Checked {
+        ready: bool,
+        variables: Vec<VariableStatus>,
+    },
+    /// The app can't read variables yet: it needs the Variables permission.
+    MissingPermission {
+        message: &'static str,
+    },
+    Unavailable {
+        message: &'static str,
+    },
+}
+
+pub async fn check_variables(
+    github: &GitHub,
+    session: &OnboardingSession,
+    target: &PreviewTarget,
+) -> VariablesCheck {
+    let actual = async {
+        let token = github
+            .client
+            .repository_variables_token(
+                &github.config,
+                session.installation_id,
+                session.repository_id,
+            )
+            .await?;
+        github
+            .client
+            .repository_variables(&token, &session.repository)
+            .await
+    }
+    .await;
+    match actual {
+        Ok(actual) => {
+            let pairs: Vec<(String, String)> =
+                actual.into_iter().map(|v| (v.name, v.value)).collect();
+            let variables = compare_variables(target, &pairs);
+            VariablesCheck::Checked {
+                ready: variables.iter().all(|v| v.matches),
+                variables,
+            }
+        }
+        // 422 on the token: the permission isn't granted to the installation.
+        // 403 on the list: the token exists but can't read variables.
+        Err(GitHubError::Api {
+            status: 403 | 422, ..
+        }) => VariablesCheck::MissingPermission {
+            message: "The GitHub App can't read repository variables yet. In the app's settings, under Permissions → Repository, set Variables to Read-only, then accept the new permission on the installation.",
+        },
+        Err(error) => {
+            eprintln!("variables check failed for {}: {error}", session.repository);
+            VariablesCheck::Unavailable {
                 message: explain(&error),
             }
         }

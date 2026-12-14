@@ -52,7 +52,7 @@ pub async fn list(
 ) -> Reply {
     let session = authorize(&state, &headers, repository_id)?;
     let versions = state
-        .policies
+        .store
         .list(repository_id)
         .await
         .map_err(|_| storage_unavailable())?;
@@ -129,7 +129,7 @@ pub async fn create(
     };
 
     match state
-        .policies
+        .store
         .create(
             repository_id,
             request.expected_version,
@@ -156,7 +156,7 @@ pub async fn create(
     }
 }
 
-fn storage_unavailable() -> Response {
+pub(super) fn storage_unavailable() -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
         "storage_unavailable",
@@ -175,7 +175,7 @@ fn current_session(state: &AppState, headers: &HeaderMap) -> Result<OnboardingSe
 }
 
 /// The session must exist and belong to the repository in the URL.
-fn authorize(
+pub(super) fn authorize(
     state: &AppState,
     headers: &HeaderMap,
     repository_id: u64,
@@ -191,7 +191,7 @@ fn authorize(
     Ok(session)
 }
 
-fn bad_json(rejection: JsonRejection) -> Response {
+pub(super) fn bad_json(rejection: JsonRejection) -> Response {
     let status = match rejection {
         JsonRejection::MissingJsonContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         _ => StatusCode::UNPROCESSABLE_ENTITY,

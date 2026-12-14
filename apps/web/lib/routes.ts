@@ -7,6 +7,7 @@ export const routes = {
   policy: "/policy",
   tools: "/tools",
   previews: "/previews",
+  previewTarget: "/previews/target",
   repositories: "/repositories",
   connectRepository: "/repositories/connect",
   integrations: "/integrations",

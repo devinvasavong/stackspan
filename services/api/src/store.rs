@@ -1,4 +1,6 @@
-//! Saved policy versions (FR-04: immutable, numbered versions).
+//! Intent's saved state for each repository:
+//! - release policy versions (FR-04: immutable, numbered versions);
+//! - the preview target (onboarding step 4, FR-12).
 //!
 //! Two backends behind one type, chosen at startup:
 //! - DynamoDB, when `APP_STATE_TABLE` names a table (the one Terraform creates,
@@ -15,8 +17,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::types::AttributeValue;
+use intent_core::preview_target::{PreviewTarget, PreviewTargetInput};
 use intent_core::release_policy::{PolicyDocument, ValidatedPolicy};
 use serde::Serialize;
+
+use crate::webhook::PullRequestEvent;
 
 /// One saved version. Never changed after it is created.
 ///
@@ -32,6 +37,19 @@ pub struct StoredPolicy {
     pub policy: PolicyDocument,
 }
 
+/// The repository's preview target. Replaced as a whole when it changes; each
+/// run records the target it used, so a change never rewrites history.
+///
+/// It holds the input fields; whatever uses it validates them again, against
+/// the repository's current default branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoredTarget {
+    pub target: PreviewTargetInput,
+    pub updated_by: String,
+    /// Seconds since 1970.
+    pub updated_at: u64,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
     /// Someone else saved first. `current` is the newest version now.
@@ -41,18 +59,20 @@ pub enum StoreError {
     Unavailable,
 }
 
-pub enum PolicyStore {
+// One Store per process, so the size difference between variants costs nothing.
+#[allow(clippy::large_enum_variant)]
+pub enum Store {
     Memory(MemoryStore),
     DynamoDb(DynamoStore),
 }
 
-impl Default for PolicyStore {
+impl Default for Store {
     fn default() -> Self {
         Self::Memory(MemoryStore::default())
     }
 }
 
-impl PolicyStore {
+impl Store {
     /// Chooses the backend from the environment.
     ///
     /// - On Lambda: DynamoDB, and `APP_STATE_TABLE` is required (each instance
@@ -144,6 +164,111 @@ impl PolicyStore {
     }
 }
 
+impl Store {
+    pub async fn preview_target(
+        &self,
+        repository_id: u64,
+    ) -> Result<Option<StoredTarget>, StoreError> {
+        match self {
+            Self::Memory(store) => Ok(store.targets().get(&repository_id).cloned()),
+            Self::DynamoDb(store) => store.preview_target(repository_id).await,
+        }
+    }
+
+    /// Saves `target` for the repository, replacing the previous one.
+    pub async fn save_preview_target(
+        &self,
+        repository_id: u64,
+        target: &PreviewTarget,
+        updated_by: String,
+    ) -> Result<StoredTarget, StoreError> {
+        let stored = StoredTarget {
+            target: target.input().clone(),
+            updated_by,
+            updated_at: now(),
+        };
+        match self {
+            Self::Memory(store) => {
+                store.targets().insert(repository_id, stored.clone());
+                Ok(stored)
+            }
+            Self::DynamoDb(store) => store.save_preview_target(repository_id, stored).await,
+        }
+    }
+}
+
+/// The newest pull request event for a repository, as connect step 5 shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReceivedEvent {
+    pub event: PullRequestEvent,
+    /// Seconds since 1970.
+    pub received_at: u64,
+    /// The pull request's previous head commit, when this event replaced it.
+    pub superseded: Option<String>,
+}
+
+/// How long a delivery id is remembered. GitHub redelivers within hours.
+const DELIVERY_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+impl Store {
+    /// Remembers a webhook delivery id. `false` when it was seen before, so
+    /// a redelivered event is acknowledged without being applied twice.
+    pub async fn record_delivery(&self, delivery_id: &str) -> Result<bool, StoreError> {
+        match self {
+            Self::Memory(store) => Ok(store
+                .deliveries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(delivery_id.to_owned())),
+            Self::DynamoDb(store) => store.record_delivery(delivery_id).await,
+        }
+    }
+
+    /// Makes `event.head_sha` the pull request's current commit and the
+    /// repository's newest event. Returns what was stored.
+    pub async fn record_pull_request(
+        &self,
+        event: PullRequestEvent,
+    ) -> Result<ReceivedEvent, StoreError> {
+        match self {
+            Self::Memory(store) => {
+                let previous = store
+                    .heads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((event.repository_id, event.number), event.head_sha.clone());
+                let received = ReceivedEvent {
+                    superseded: previous.filter(|sha| *sha != event.head_sha),
+                    received_at: now(),
+                    event,
+                };
+                store
+                    .events
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(received.event.repository_id, received.clone());
+                Ok(received)
+            }
+            Self::DynamoDb(store) => store.record_pull_request(event).await,
+        }
+    }
+
+    pub async fn last_event(
+        &self,
+        repository_id: u64,
+    ) -> Result<Option<ReceivedEvent>, StoreError> {
+        match self {
+            Self::Memory(store) => Ok(store
+                .events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&repository_id)
+                .cloned()),
+            Self::DynamoDb(store) => store.last_event(repository_id).await,
+        }
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -156,9 +281,18 @@ pub struct MemoryStore {
     /// Repository id → its versions, oldest first. The `Mutex` lets many
     /// requests share the map safely; each holds the lock only briefly.
     versions: Mutex<HashMap<u64, Vec<StoredPolicy>>>,
+    targets: Mutex<HashMap<u64, StoredTarget>>,
+    deliveries: Mutex<std::collections::HashSet<String>>,
+    /// (repository, pull request) → current head commit.
+    heads: Mutex<HashMap<(u64, u64), String>>,
+    events: Mutex<HashMap<u64, ReceivedEvent>>,
 }
 
 impl MemoryStore {
+    fn targets(&self) -> std::sync::MutexGuard<'_, HashMap<u64, StoredTarget>> {
+        self.targets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn list(&self, repository_id: u64) -> Vec<StoredPolicy> {
         let versions = self.versions.lock().unwrap_or_else(PoisonError::into_inner);
         let mut list = versions.get(&repository_id).cloned().unwrap_or_default();
@@ -451,6 +585,241 @@ impl DynamoStore {
     }
 }
 
+const PREVIEW_TARGET_KEY: &str = "PREVIEW_TARGET";
+
+impl DynamoStore {
+    async fn preview_target(&self, repository_id: u64) -> Result<Option<StoredTarget>, StoreError> {
+        match self.preview_target_once(repository_id).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.preview_target_once(repository_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn preview_target_once(
+        &self,
+        repository_id: u64,
+    ) -> Result<Option<StoredTarget>, StoreError> {
+        let output = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("pk", partition_key(repository_id))
+            .key("sk", AttributeValue::S(PREVIEW_TARGET_KEY.into()))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|err| unavailable("read the preview target", &err))?;
+        let Some(item) = output.item() else {
+            return Ok(None);
+        };
+        let text = |name: &str| item.get(name).and_then(|value| value.as_s().ok());
+        let parsed = (|| {
+            Some(StoredTarget {
+                target: serde_json::from_str(text("target")?).ok()?,
+                updated_by: text("updated_by")?.clone(),
+                updated_at: item.get("updated_at")?.as_n().ok()?.parse().ok()?,
+            })
+        })();
+        match parsed {
+            Some(stored) => Ok(Some(stored)),
+            None => {
+                eprintln!("DynamoDB: unreadable preview target for repository {repository_id}");
+                Err(StoreError::Unavailable)
+            }
+        }
+    }
+
+    async fn save_preview_target(
+        &self,
+        repository_id: u64,
+        stored: StoredTarget,
+    ) -> Result<StoredTarget, StoreError> {
+        match self.save_preview_target_once(repository_id, &stored).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.save_preview_target_once(repository_id, &stored)
+                    .await?
+            }
+            result => result?,
+        }
+        Ok(stored)
+    }
+
+    async fn save_preview_target_once(
+        &self,
+        repository_id: u64,
+        stored: &StoredTarget,
+    ) -> Result<(), StoreError> {
+        let target = serde_json::to_string(&stored.target).map_err(|err| {
+            eprintln!("could not encode a preview target: {err}");
+            StoreError::Unavailable
+        })?;
+        self.client
+            .put_item()
+            .table_name(&self.table)
+            .item("pk", partition_key(repository_id))
+            .item("sk", AttributeValue::S(PREVIEW_TARGET_KEY.into()))
+            .item("entity", AttributeValue::S("preview_target".into()))
+            .item("target", AttributeValue::S(target))
+            .item("updated_by", AttributeValue::S(stored.updated_by.clone()))
+            .item(
+                "updated_at",
+                AttributeValue::N(stored.updated_at.to_string()),
+            )
+            .send()
+            .await
+            .map_err(|err| unavailable("save the preview target", &err))?;
+        Ok(())
+    }
+}
+
+const LAST_EVENT_KEY: &str = "LAST_EVENT";
+
+/// Webhook items: `DELIVERY#<id>`/`RECEIPT` (expires through the table's
+/// `expires_at` TTL), `REPO#<id>`/`PR#<n>` with the head commit, and
+/// `REPO#<id>`/`LAST_EVENT` with the newest event as JSON.
+impl DynamoStore {
+    async fn record_delivery(&self, delivery_id: &str) -> Result<bool, StoreError> {
+        match self.record_delivery_once(delivery_id).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.record_delivery_once(delivery_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn record_delivery_once(&self, delivery_id: &str) -> Result<bool, StoreError> {
+        let result = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .item("pk", AttributeValue::S(format!("DELIVERY#{delivery_id}")))
+            .item("sk", AttributeValue::S("RECEIPT".into()))
+            .item("entity", AttributeValue::S("webhook_receipt".into()))
+            .item("received_at", AttributeValue::N(now().to_string()))
+            .item(
+                "expires_at",
+                AttributeValue::N((now() + DELIVERY_TTL_SECONDS).to_string()),
+            )
+            .condition_expression("attribute_not_exists(pk)")
+            .send()
+            .await;
+        match result {
+            Ok(_) => Ok(true),
+            Err(err)
+                if err
+                    .as_service_error()
+                    .is_some_and(|e| e.is_conditional_check_failed_exception()) =>
+            {
+                Ok(false)
+            }
+            Err(err) => Err(unavailable("record a webhook delivery", &err)),
+        }
+    }
+
+    async fn record_pull_request(
+        &self,
+        event: PullRequestEvent,
+    ) -> Result<ReceivedEvent, StoreError> {
+        match self.record_pull_request_once(&event).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.record_pull_request_once(&event).await
+            }
+            result => result,
+        }
+    }
+
+    async fn record_pull_request_once(
+        &self,
+        event: &PullRequestEvent,
+    ) -> Result<ReceivedEvent, StoreError> {
+        let old = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .item("pk", partition_key(event.repository_id))
+            .item("sk", AttributeValue::S(format!("PR#{:010}", event.number)))
+            .item("entity", AttributeValue::S("pull_request_head".into()))
+            .item("head_sha", AttributeValue::S(event.head_sha.clone()))
+            .return_values(aws_sdk_dynamodb::types::ReturnValue::AllOld)
+            .send()
+            .await
+            .map_err(|err| unavailable("record a pull request head", &err))?;
+        let previous = old
+            .attributes()
+            .and_then(|item| item.get("head_sha"))
+            .and_then(|value| value.as_s().ok())
+            .filter(|sha| **sha != event.head_sha)
+            .cloned();
+        let received = ReceivedEvent {
+            event: event.clone(),
+            received_at: now(),
+            superseded: previous,
+        };
+        let json = serde_json::to_string(&received.event).map_err(|_| StoreError::Unavailable)?;
+        let mut put = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .item("pk", partition_key(event.repository_id))
+            .item("sk", AttributeValue::S(LAST_EVENT_KEY.into()))
+            .item("entity", AttributeValue::S("last_event".into()))
+            .item("event", AttributeValue::S(json))
+            .item(
+                "received_at",
+                AttributeValue::N(received.received_at.to_string()),
+            );
+        if let Some(sha) = &received.superseded {
+            put = put.item("superseded", AttributeValue::S(sha.clone()));
+        }
+        put.send()
+            .await
+            .map_err(|err| unavailable("record the last event", &err))?;
+        Ok(received)
+    }
+
+    async fn last_event(&self, repository_id: u64) -> Result<Option<ReceivedEvent>, StoreError> {
+        match self.last_event_once(repository_id).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.last_event_once(repository_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn last_event_once(
+        &self,
+        repository_id: u64,
+    ) -> Result<Option<ReceivedEvent>, StoreError> {
+        let output = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("pk", partition_key(repository_id))
+            .key("sk", AttributeValue::S(LAST_EVENT_KEY.into()))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|err| unavailable("read the last event", &err))?;
+        let Some(item) = output.item() else {
+            return Ok(None);
+        };
+        let text = |name: &str| item.get(name).and_then(|value| value.as_s().ok());
+        let parsed = (|| {
+            Some(ReceivedEvent {
+                event: serde_json::from_str(text("event")?).ok()?,
+                received_at: item.get("received_at")?.as_n().ok()?.parse().ok()?,
+                superseded: text("superseded").cloned(),
+            })
+        })();
+        parsed.map(Some).ok_or_else(|| {
+            eprintln!("DynamoDB: unreadable last event for repository {repository_id}");
+            StoreError::Unavailable
+        })
+    }
+}
+
 fn unavailable(action: &str, err: &dyn std::error::Error) -> StoreError {
     // The top level plus its source is enough to tell "no credentials" from
     // "no such table".
@@ -489,7 +858,38 @@ mod tests {
     }
 
     /// The rules both backends share.
-    async fn numbers_versions_and_refuses_stale_saves(store: &PolicyStore, repo: u64) {
+    async fn numbers_versions_and_refuses_stale_saves(store: &Store, repo: u64) {
+        // Webhook deliveries count once; a new head commit supersedes the old.
+        let delivery = format!("test-{repo}");
+        assert!(store.record_delivery(&delivery).await.unwrap());
+        assert!(!store.record_delivery(&delivery).await.unwrap());
+        assert!(store.last_event(repo).await.unwrap().is_none());
+        let event = |sha: &str| crate::webhook::PullRequestEvent {
+            repository_id: repo,
+            repository: "octo/app".into(),
+            number: 5,
+            action: "synchronize".into(),
+            title: "t".into(),
+            head_sha: sha.into(),
+            head_ref: "f".into(),
+            sender: "octo".into(),
+        };
+        let first_head = store
+            .record_pull_request(event(&"a".repeat(40)))
+            .await
+            .unwrap();
+        assert_eq!(first_head.superseded, None);
+        let second_head = store
+            .record_pull_request(event(&"b".repeat(40)))
+            .await
+            .unwrap();
+        assert_eq!(second_head.superseded, Some("a".repeat(40)));
+        let last = store.last_event(repo).await.unwrap().unwrap();
+        assert_eq!(
+            (last.event.head_sha, last.superseded),
+            ("b".repeat(40), Some("a".repeat(40)))
+        );
+
         let first = store
             .create(repo, None, policy(), "a".into())
             .await
@@ -520,6 +920,32 @@ mod tests {
         let other = store.create(repo + 1, None, policy(), "a".into()).await;
         assert_eq!(other.unwrap().version, 1);
 
+        // The preview target: none, then saved, then replaced.
+        assert_eq!(store.preview_target(repo).await.unwrap(), None);
+        let target = |branch: &str| {
+            let mut input = intent_core::preview_target::PreviewTargetInput::starter("us-west-2");
+            input.amplify_app_id = "d1a2b3c4d5e6f7".into();
+            input.branch = branch.into();
+            input.role_arn = "arn:aws:iam::123456789012:role/intent-preview".into();
+            input.validate("main").target.unwrap()
+        };
+        store
+            .save_preview_target(repo, &target("preview-a"), "a".into())
+            .await
+            .unwrap();
+        store
+            .save_preview_target(repo, &target("preview-b"), "b".into())
+            .await
+            .unwrap();
+        let current = store.preview_target(repo).await.unwrap().unwrap();
+        assert_eq!(
+            (current.target.branch.as_str(), current.updated_by.as_str()),
+            ("preview-b", "b")
+        );
+        assert_eq!(store.preview_target(repo + 1).await.unwrap(), None);
+        // A target and policy versions share the partition without mixing.
+        assert_eq!(store.list(repo).await.unwrap().len(), 2);
+
         let saved = &store.list(repo).await.unwrap()[1];
         assert_eq!(saved.created_by, "a");
         assert_eq!(&saved.policy, policy().document());
@@ -546,7 +972,7 @@ mod tests {
 
     #[tokio::test]
     async fn memory_store() {
-        numbers_versions_and_refuses_stale_saves(&PolicyStore::default(), 7).await;
+        numbers_versions_and_refuses_stale_saves(&Store::default(), 7).await;
     }
 
     /// Runs against AWS Emulator when `DYNAMODB_TEST=1`, through the same
@@ -572,7 +998,7 @@ mod tests {
         let dynamo = DynamoStore::local(client.clone(), table.clone());
         dynamo.ensure_table().await.unwrap();
         dynamo.ensure_table().await.unwrap();
-        let store = PolicyStore::DynamoDb(dynamo);
+        let store = Store::DynamoDb(dynamo);
         numbers_versions_and_refuses_stale_saves(&store, 7).await;
 
         // Two saves racing from the same starting version: exactly one wins.

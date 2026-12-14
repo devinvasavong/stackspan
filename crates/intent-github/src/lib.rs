@@ -20,7 +20,7 @@ mod scope;
 mod state;
 
 pub use app_auth::InstallationToken;
-pub use client::{GitHubClient, UserToken};
+pub use client::{GitHubClient, RepositoryVariable, UserToken};
 pub use config::{AppPrivateKey, GitHubAppConfig, Secret};
 pub use error::GitHubError;
 pub use install::{SetupAction, SetupCallback, install_url};
