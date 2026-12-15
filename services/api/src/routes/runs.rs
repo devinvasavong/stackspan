@@ -217,36 +217,63 @@ pub async fn decide(
     if !is_run_id(&run_id) {
         return run_not_found();
     }
+    let action = if request.approve { "approve" } else { "reject" };
     match record_decision(&state, &session, repository_id, &run_id, request).await {
         Ok(run) => Json(json!({ "run": run })).into_response(),
-        Err(refusal) => match refusal {
-            Refusal::NotFound => run_not_found(),
-            Refusal::NotDecidable(message) => {
-                error(StatusCode::CONFLICT, "not_awaiting_decision", &message)
+        Err(refusal) => {
+            // A refused decision is part of the run's history (FR-15).
+            let reason = match &refusal {
+                Refusal::NotDecidable(m) | Refusal::Changed(m) | Refusal::NotMaintainer(m) => {
+                    Some(m.clone())
+                }
+                Refusal::Blocked(blockers) => Some(format!(
+                    "The release gate isn't satisfied: {}",
+                    blockers.join("; ")
+                )),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                refused(
+                    &state,
+                    repository_id,
+                    &run_id,
+                    &session.login,
+                    action,
+                    reason,
+                )
+                .await;
             }
-            Refusal::Changed(message) => error(StatusCode::CONFLICT, "run_changed", &message),
-            Refusal::NotMaintainer(message) => {
-                error(StatusCode::FORBIDDEN, "not_a_maintainer", &message)
-            }
-            Refusal::Blocked(blockers) => (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "gate_blocked",
-                    "message": "The release gate isn't satisfied, so this run can't be approved.",
-                    "blockers": blockers,
-                })),
-            )
-                .into_response(),
-            Refusal::Invalid(message) => error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid_decision",
-                &message,
-            ),
-            Refusal::GitHub(message) => {
-                error(StatusCode::BAD_GATEWAY, "github_unavailable", &message)
-            }
-            Refusal::Storage => storage_unavailable(),
-        },
+            decision_refusal(refusal)
+        }
+    }
+}
+
+fn decision_refusal(refusal: Refusal) -> Response {
+    match refusal {
+        Refusal::NotFound => run_not_found(),
+        Refusal::NotDecidable(message) => {
+            error(StatusCode::CONFLICT, "not_awaiting_decision", &message)
+        }
+        Refusal::Changed(message) => error(StatusCode::CONFLICT, "run_changed", &message),
+        Refusal::NotMaintainer(message) => {
+            error(StatusCode::FORBIDDEN, "not_a_maintainer", &message)
+        }
+        Refusal::Blocked(blockers) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "gate_blocked",
+                "message": "The release gate isn't satisfied, so this run can't be approved.",
+                "blockers": blockers,
+            })),
+        )
+            .into_response(),
+        Refusal::Invalid(message) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_decision",
+            &message,
+        ),
+        Refusal::GitHub(message) => error(StatusCode::BAD_GATEWAY, "github_unavailable", &message),
+        Refusal::Storage => storage_unavailable(),
     }
 }
 
@@ -309,4 +336,84 @@ fn run_not_found() -> Response {
         "run_not_found",
         "There's no run with that id in this repository.",
     )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryRequest {
+    node_id: String,
+}
+
+/// `POST /repositories/{id}/runs/{run_id}/retry`: another attempt of one
+/// check after an infrastructure or configuration failure (FR-10).
+pub async fn retry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repository_id, run_id)): Path<(u64, String)>,
+    body: Result<Json<RetryRequest>, JsonRejection>,
+) -> Response {
+    use crate::collector::RetryRefusal;
+
+    let session = match authorize(&state, &headers, repository_id) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return bad_json(rejection),
+    };
+    if !is_run_id(&run_id) {
+        return run_not_found();
+    }
+    match crate::collector::retry(
+        &state,
+        repository_id,
+        &run_id,
+        &request.node_id,
+        &session.login,
+        session.installation_id,
+    )
+    .await
+    {
+        Ok(run) => Json(json!({ "run": run })).into_response(),
+        Err(RetryRefusal::NotFound) => run_not_found(),
+        Err(RetryRefusal::NotRetryable(message)) => {
+            let action = format!("retry {}", request.node_id);
+            refused(
+                &state,
+                repository_id,
+                &run_id,
+                &session.login,
+                &action,
+                message.clone(),
+            )
+            .await;
+            error(StatusCode::CONFLICT, "not_retryable", &message)
+        }
+        Err(RetryRefusal::Storage) => storage_unavailable(),
+    }
+}
+
+/// Records a refused request in the run's history. Best effort: the refusal
+/// stands even if it can't be recorded.
+async fn refused(
+    state: &AppState,
+    repository_id: u64,
+    run_id: &str,
+    login: &str,
+    action: &str,
+    reason: String,
+) {
+    use crate::audit::{EventKind, RunEvent};
+    let event = RunEvent::new(
+        crate::dispatcher::now(),
+        Some(login.to_owned()),
+        EventKind::Refused {
+            action: action.chars().take(80).collect(),
+            reason,
+        },
+    );
+    if let Err(err) = state.store.append_event(repository_id, run_id, event).await {
+        eprintln!("audit: couldn't record a refusal: {err:?}");
+    }
 }

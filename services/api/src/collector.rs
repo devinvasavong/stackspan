@@ -7,6 +7,7 @@
 //! dashboard while a run executes.
 
 use stackspan_core::dispatch::{JobStatus, latest, ready};
+use stackspan_core::failure::{Failure, FailureClass, classify_step, retries_automatically};
 use stackspan_core::release::{Gate, GateInput, evaluate};
 use stackspan_core::release_policy::PolicyDocument;
 use stackspan_core::replan::{Adaptation, adapt};
@@ -30,6 +31,7 @@ struct Finished {
     status: JobStatus,
     evidence: Option<Evidence>,
     note: Option<String>,
+    failure: Option<Failure>,
 }
 
 /// Collects results for one run. `installation_id` overrides the run's own.
@@ -54,8 +56,13 @@ pub async fn collect(
     let policy = planned_policy(state, &run).await?;
     let limits = policy.release.limits;
     let (max_revisions, max_minutes) = (limits.max_plan_revisions, limits.max_execution_minutes);
-    let (finished, problem) =
-        read_results(state, &run, installation_id.unwrap_or(run.installation_id)).await;
+    let (finished, problem) = read_results(
+        state,
+        &run,
+        installation_id.unwrap_or(run.installation_id),
+        limits.max_transient_retries_per_node,
+    )
+    .await;
 
     let saved = state
         .store
@@ -69,6 +76,7 @@ pub async fn collect(
                     job.status = result.status;
                     job.evidence = result.evidence.clone();
                     job.error = result.note.clone();
+                    job.failure = result.failure.clone();
                 }
             }
             run.collect_error = problem.clone();
@@ -180,6 +188,7 @@ async fn read_results(
     state: &AppState,
     run: &StoredRun,
     installation_id: u64,
+    max_retries: u32,
 ) -> (Vec<Finished>, Option<String>) {
     let running: Vec<_> = latest(&run.jobs)
         .into_values()
@@ -211,6 +220,12 @@ async fn read_results(
                 status: JobStatus::Inconclusive,
                 evidence: None,
                 note: Some("GitHub didn't say which workflow run it started, so no result can be matched to this check.".into()),
+                failure: Some(Failure {
+                    class: FailureClass::Integrity,
+                    step: None,
+                    retry: false,
+                    retried_by: None,
+                }),
             });
             continue;
         };
@@ -264,6 +279,7 @@ async fn read_results(
             status,
             mut evidence,
             note,
+            class,
         } = judge(
             &job,
             run.repository_id,
@@ -277,12 +293,43 @@ async fn read_results(
                 evidence.dropped_columns =
                     reported_columns(github, &token, run, &job, &evidence).await;
             }
+            let failure = match class {
+                None => None,
+                Some(class) => {
+                    // GitHub said `failure`: the step that failed decides whose
+                    // problem it is. Unreadable steps leave it the check's own.
+                    let (class, step) = if class == FailureClass::CheckFailed
+                        && observed.conclusion.as_deref() == Some("failure")
+                    {
+                        match github
+                            .client
+                            .failed_step(&token, &run.repository, workflow_run_id)
+                            .await
+                        {
+                            Ok(step) => (classify_step(step.as_deref()), step),
+                            Err(err) => {
+                                eprintln!("collect: couldn't read the failed step: {err}");
+                                (FailureClass::CheckFailed, None)
+                            }
+                        }
+                    } else {
+                        (class, None)
+                    };
+                    Some(Failure {
+                        class,
+                        step,
+                        retry: retries_automatically(class, job.attempt, max_retries),
+                        retried_by: None,
+                    })
+                }
+            };
             finished.push(Finished {
                 node_id: job.node_id.clone(),
                 attempt: job.attempt,
                 status,
                 evidence: Some(evidence),
                 note,
+                failure,
             });
         }
     }
@@ -340,3 +387,103 @@ fn explain(err: &GitHubError) -> String {
         }
     }
 }
+
+/// Why a retry wasn't started.
+#[derive(Debug)]
+pub enum RetryRefusal {
+    NotFound,
+    NotRetryable(String),
+    Storage,
+}
+
+impl From<StoreError> for RetryRefusal {
+    fn from(_: StoreError) -> Self {
+        Self::Storage
+    }
+}
+
+/// Starts another attempt of `node_id`, asked for by `login` (FR-10). Only
+/// an infrastructure or configuration failure can be retried by hand: a
+/// failed check needs a new commit, and a result that isn't the dispatched
+/// run is never retried.
+pub async fn retry(
+    state: &AppState,
+    repository_id: u64,
+    run_id: &str,
+    node_id: &str,
+    login: &str,
+    installation_id: u64,
+) -> Result<StoredRun, RetryRefusal> {
+    use stackspan_core::failure::{MAX_ATTEMPTS, retryable_by_hand};
+
+    let run = state
+        .store
+        .run(repository_id, run_id)
+        .await?
+        .ok_or(RetryRefusal::NotFound)?;
+    let refusal = |run: &StoredRun| -> Option<String> {
+        if !RETRYABLE_RUNS.contains(&run.status) {
+            return Some("Only a check in a run that is still running or has stopped on a failure can be retried.".into());
+        }
+        let Some(job) = latest(&run.jobs).get(node_id).copied() else {
+            return Some("That check hasn't run in this run.".into());
+        };
+        let Some(failure) = &job.failure else {
+            return Some("That check didn't fail.".into());
+        };
+        if failure.retry {
+            return Some("That check is already being retried.".into());
+        }
+        if !retryable_by_hand(failure.class) {
+            return Some(match failure.class {
+                FailureClass::CheckFailed => "The check itself failed. Push a fix to start a new run.".into(),
+                _ => "This result isn't the run Stackspan dispatched, so it can't be retried. Push again to start a new run.".into(),
+            });
+        }
+        if job.attempt >= MAX_ATTEMPTS {
+            return Some(format!("That check has already run {MAX_ATTEMPTS} times."));
+        }
+        None
+    };
+    if let Some(why) = refusal(&run) {
+        return Err(RetryRefusal::NotRetryable(why));
+    }
+    let login = login.to_owned();
+    let saved = state
+        .store
+        .transition(repository_id, run_id, RETRYABLE_RUNS, &|run| {
+            if refusal(run).is_some() {
+                return;
+            }
+            let attempt = latest(&run.jobs)
+                .get(node_id)
+                .map(|j| j.attempt)
+                .unwrap_or_default();
+            if let Some(job) = run
+                .jobs
+                .iter_mut()
+                .find(|j| j.node_id == node_id && j.attempt == attempt)
+                && let Some(failure) = job.failure.as_mut()
+            {
+                failure.retry = true;
+                failure.retried_by = Some(login.clone());
+            }
+            run.status = RunState::Executing;
+            run.gate = None;
+        })
+        .await?;
+    match saved {
+        Transition::Missing => Err(RetryRefusal::NotFound),
+        Transition::Unchanged(run) => Err(RetryRefusal::NotRetryable(
+            refusal(&run).unwrap_or_else(|| "The run changed meanwhile. Try again.".into()),
+        )),
+        Transition::Changed(_) => {
+            dispatch_ready(state, repository_id, run_id, Some(installation_id))
+                .await?
+                .ok_or(RetryRefusal::NotFound)
+        }
+    }
+}
+
+/// Runs whose failed checks may be retried by hand.
+const RETRYABLE_RUNS: &[RunState] = &[RunState::Executing, RunState::ChecksFailed];

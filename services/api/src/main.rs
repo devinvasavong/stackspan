@@ -6,6 +6,7 @@
 //! Secret settings come from AWS Secrets Manager on Lambda (see settings.rs).
 
 mod analysis;
+mod audit;
 mod collector;
 mod dispatcher;
 mod onboarding;

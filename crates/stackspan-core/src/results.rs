@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch::{Job, JobStatus, latest, ready};
+use crate::failure::{FailureClass, classify_conclusion};
 use crate::plan::CompiledPlan;
 
 /// A workflow run as GitHub's API reported it.
@@ -64,11 +65,14 @@ pub struct Evidence {
 pub enum Outcome {
     /// GitHub hasn't finished it.
     Pending,
-    /// Finished. `note` says why a result doesn't count, or what failed.
+    /// Finished. `note` says why a result doesn't count, or what failed;
+    /// `class` what kind of failure (FR-10). A `CheckFailed` class from a
+    /// `failure` conclusion is a first guess: the failed step decides.
     Finished {
         status: JobStatus,
         evidence: Evidence,
         note: Option<String>,
+        class: Option<FailureClass>,
     },
 }
 
@@ -133,6 +137,7 @@ pub fn judge(
         status: JobStatus::Inconclusive,
         evidence: evidence.clone(),
         note: Some(why),
+        class: Some(FailureClass::Integrity),
     };
 
     // Is this the run Stackspan started? Checked before its state: a mismatch
@@ -188,10 +193,12 @@ pub fn judge(
                 status: JobStatus::Succeeded,
                 evidence,
                 note: None,
+                class: None,
             }
         }
         Some(c @ ("failure" | "timed_out" | "startup_failure")) => Outcome::Finished {
             status: JobStatus::Failed,
+            class: Some(classify_conclusion(Some(c))),
             note: Some(match c {
                 "timed_out" => "The workflow run timed out.".into(),
                 "startup_failure" => {
@@ -201,6 +208,12 @@ pub fn judge(
                 _ => "The check failed. Open the workflow run for its logs.".into(),
             }),
             evidence,
+        },
+        Some("cancelled") => Outcome::Finished {
+            status: JobStatus::Inconclusive,
+            evidence,
+            note: Some("The workflow run was cancelled before it finished. Stackspan never cancels its own checks.".into()),
+            class: Some(FailureClass::Infrastructure),
         },
         Some(other) => inconclusive(format!(
             "GitHub's conclusion was “{other}”, which isn't a result."
@@ -254,6 +267,7 @@ mod tests {
             dispatched_at: 0,
             error: None,
             evidence: None,
+            failure: None,
         }
     }
 

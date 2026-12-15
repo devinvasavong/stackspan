@@ -200,6 +200,7 @@ mod tests {
                 collected_at: 0,
                 dropped_columns: dropped.iter().map(|s| s.to_string()).collect(),
             }),
+            failure: None,
         }
     }
 

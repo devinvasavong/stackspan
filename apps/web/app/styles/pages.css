@@ -397,3 +397,43 @@
 .release-binding dd { margin: 0; overflow-wrap: anywhere; }
 .release-binding dd.mono { font-size: 0.9em; }
 .textarea { block-size: auto; min-block-size: 60px; padding-block: var(--space-2); resize: vertical; line-height: inherit; }
+
+/* --------------------------- Stopped checks --------------------------- */
+
+.notice-body .stopped-checks { display: grid; padding: 0; list-style: none; gap: var(--space-3); margin-block: var(--space-2) var(--space-3); }
+.notice-body .stopped-checks > li { display: grid; gap: var(--space-1); }
+.stopped-check-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.plan-node-failure { margin: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
+
+/* ------------------------------ Activity ------------------------------ */
+
+.activity { margin: 0; padding: var(--space-2) 0; list-style: none; }
+.activity-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-2) var(--space-4);
+}
+/* The line joining one event's marker to the next. */
+.activity-item + .activity-item::before {
+  content: "";
+  position: absolute;
+  inset-block: calc(-1 * var(--space-2)) calc(100% - var(--space-2) - 7px);
+  inset-inline-start: calc(var(--space-4) + 3.5px);
+  inline-size: 1px;
+  background: var(--color-border);
+}
+.activity-dot { inline-size: 8px; block-size: 8px; margin-block-start: 7px; border-radius: var(--radius-full); background: var(--color-border-strong); }
+.activity-dot.tone-success { background: var(--color-success); }
+.activity-dot.tone-danger { background: var(--color-danger); }
+.activity-dot.tone-progress { background: var(--color-progress); }
+.activity-main { display: grid; gap: 2px; min-inline-size: 0; }
+.activity-text, .activity-detail { margin: 0; overflow-wrap: anywhere; }
+.activity-detail { color: var(--color-text-secondary); font-size: var(--text-sm); }
+.activity-meta { display: grid; justify-items: end; gap: 2px; color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); white-space: nowrap; }
+@media (max-width: 520px) {
+  .activity-item { grid-template-columns: 8px minmax(0, 1fr); }
+  .activity-meta { grid-column: 2; display: flex; gap: var(--space-2); }
+}

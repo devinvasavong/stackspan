@@ -486,6 +486,56 @@ impl GitHubClient {
         Ok(page.artifacts)
     }
 
+    /// The first step that failed in a workflow run's failed job, as GitHub
+    /// names it. `None` when a job failed with no failed step (the runner
+    /// went away) or no job failed.
+    pub async fn failed_step(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        run_id: u64,
+    ) -> Result<Option<String>, GitHubError> {
+        #[derive(Deserialize)]
+        struct Page {
+            jobs: Vec<RunJob>,
+        }
+        #[derive(Deserialize)]
+        struct RunJob {
+            conclusion: Option<String>,
+            #[serde(default)]
+            steps: Vec<Step>,
+        }
+        #[derive(Deserialize)]
+        struct Step {
+            name: String,
+            conclusion: Option<String>,
+            number: u32,
+        }
+        let (owner, name) = split_full_name(full_name)?;
+        let page: Page = self
+            .get(
+                &token.0,
+                &format!("repos/{owner}/{name}/actions/runs/{run_id}/jobs"),
+                1,
+                100,
+            )
+            .await?;
+        let failed = |c: &Option<String>| {
+            matches!(c.as_deref(), Some("failure" | "timed_out" | "cancelled"))
+        };
+        Ok(page
+            .jobs
+            .into_iter()
+            .filter(|job| failed(&job.conclusion))
+            .find_map(|job| {
+                job.steps
+                    .into_iter()
+                    .filter(|step| failed(&step.conclusion))
+                    .min_by_key(|step| step.number)
+                    .map(|step| step.name)
+            }))
+    }
+
     /// One small file from a workflow run's artifact: GitHub serves
     /// artifacts as zip files (by redirect to storage; reqwest drops the
     /// token when the redirect leaves GitHub's host). The artifact and the

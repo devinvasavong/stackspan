@@ -96,6 +96,10 @@ pub struct Job {
     /// GitHub's result, once collected (FR-08).
     #[serde(default)]
     pub evidence: Option<crate::results::Evidence>,
+    /// For a check that didn't pass: what kind of failure, and whether
+    /// another attempt should start (FR-10).
+    #[serde(default)]
+    pub failure: Option<crate::failure::Failure>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,8 +116,8 @@ pub enum JobStatus {
     Inconclusive,
 }
 
-/// Nodes that can start now: not started yet, and every dependency's latest
-/// job succeeded. In plan order.
+/// Nodes that can start now: not started yet (or due another attempt), and
+/// every dependency's latest job succeeded. In plan order.
 pub fn ready<'a>(plan: &'a CompiledPlan, jobs: &[Job]) -> Vec<&'a PlanNode> {
     let latest = latest(jobs);
     let succeeded: BTreeSet<&str> = latest
@@ -125,7 +129,11 @@ pub fn ready<'a>(plan: &'a CompiledPlan, jobs: &[Job]) -> Vec<&'a PlanNode> {
         .iter()
         .filter(|node| match latest.get(node.id.as_str()) {
             None => true,
-            Some(job) => job.status == JobStatus::DispatchFailed,
+            Some(job) => {
+                job.status == JobStatus::DispatchFailed
+                    || (job.failure.as_ref().is_some_and(|f| f.retry)
+                        && job.attempt < crate::failure::MAX_ATTEMPTS)
+            }
         })
         .filter(|node| {
             node.depends_on
@@ -192,6 +200,7 @@ mod tests {
             dispatched_at: 0,
             error: None,
             evidence: None,
+            failure: None,
         }
     }
 
@@ -215,6 +224,31 @@ mod tests {
         ];
         assert_eq!(ids(ready(&plan, &jobs)), vec!["build"]);
         assert_eq!(next_attempt(&jobs, "build"), 2);
+    }
+
+    #[test]
+    fn a_failure_due_a_retry_starts_again_up_to_the_attempt_cap() {
+        use crate::failure::{Failure, FailureClass};
+        let plan = plan();
+        let failed = |attempt: u32, retry: bool| Job {
+            failure: Some(Failure {
+                class: FailureClass::Infrastructure,
+                step: Some("Install dependencies".into()),
+                retry,
+                retried_by: None,
+            }),
+            ..job("dependency_scan", attempt, JobStatus::Failed)
+        };
+        let base = job("build", 1, JobStatus::Dispatched);
+        assert_eq!(
+            ids(ready(&plan, &[base.clone(), failed(1, false)])),
+            Vec::<&str>::new()
+        );
+        let jobs = [base.clone(), failed(1, true)];
+        assert_eq!(ids(ready(&plan, &jobs)), vec!["dependency_scan"]);
+        assert_eq!(next_attempt(&jobs, "dependency_scan"), 2);
+        // The workflows refuse an eleventh attempt.
+        assert!(ready(&plan, &[base, failed(10, true)]).is_empty());
     }
 
     #[test]

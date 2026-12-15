@@ -59,6 +59,7 @@ pub fn router(state: AppState) -> Router {
             "/repositories/{id}/runs/{run_id}/manifest",
             get(runs::manifest),
         )
+        .route("/repositories/{id}/runs/{run_id}/retry", post(runs::retry))
         .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),
@@ -453,6 +454,45 @@ mod tests {
         assert_eq!(decision["binding"]["build_digest"], "sha256:abc");
         assert_eq!(decision["binding"]["preview_workflow_run_id"], 904);
         assert_eq!(decision["manifest"]["note"], "Looks good");
+        // The history says who asked for what, and what was refused (FR-15).
+        let history: Vec<(String, String)> = run["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["kind"].as_str().unwrap().to_owned(),
+                    e["actor"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect();
+        let seen = |kind: &str, actor: &str| history.contains(&(kind.to_owned(), actor.to_owned()));
+        assert_eq!(history[0], ("started".to_owned(), "octo".to_owned()));
+        assert!(
+            seen("analyzed", "") && seen("planned", "") && seen("gate_evaluated", ""),
+            "{history:?}"
+        );
+        assert!(
+            seen("refused", "writer") && seen("refused", "octo"),
+            "{history:?}"
+        );
+        assert_eq!(
+            history.last().unwrap(),
+            &("decided".to_owned(), "octo".to_owned())
+        );
+        let refusal = run["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["actor"] == "writer")
+            .unwrap();
+        assert_eq!(refusal["action"], "approve");
+        assert!(
+            refusal["reason"]
+                .as_str()
+                .unwrap()
+                .contains("the write role")
+        );
 
         // The manifest is served byte for byte as its digest says.
         let manifest = get(app.clone(), &format!("{uri}/manifest"), Some(&maintainer)).await;
@@ -509,6 +549,245 @@ mod tests {
         let run = json_body(rejected).await["run"].clone();
         assert_eq!(run["status"], "rejected");
         assert_eq!(run["decision"]["manifest"], serde_json::Value::Null);
+    }
+
+    /// A run with one check, `unit_tests`, running as workflow run 950.
+    async fn running_run(state: &AppState, number: u64) -> String {
+        use serde_json::json;
+
+        let received = state
+            .store
+            .record_pull_request(crate::webhook::PullRequestEvent {
+                repository_id: 7,
+                repository: "octo/app".into(),
+                number,
+                action: "opened".into(),
+                title: "Orders".into(),
+                head_sha: "a".repeat(40),
+                head_ref: format!("feature/{number}"),
+                sender: "octo".into(),
+                installation_id: 42,
+                default_branch: "main".into(),
+                before_sha: None,
+            })
+            .await
+            .unwrap();
+        let plan: stackspan_core::plan::CompiledPlan = serde_json::from_value(json!({
+            "revision": 1, "policy_version": null, "summary": "s", "planner": "policy",
+            "corrections": [], "estimated_minutes": 10, "within_limits": true,
+            "nodes": [{ "id": "unit_tests", "depends_on": [], "origin": { "kind": "required" }, "reason": "r" }]
+        }))
+        .unwrap();
+        let job: stackspan_core::dispatch::Job = serde_json::from_value(json!({
+            "node_id": "unit_tests", "attempt": 1, "workflow": "stackspan-ci.yml", "status": "dispatched",
+            "workflow_run_id": 950, "html_url": null, "dispatched_at": 1, "error": null, "evidence": null
+        }))
+        .unwrap();
+        state
+            .store
+            .transition(
+                7,
+                &received.run_id,
+                &[crate::store::RunState::Queued],
+                &|run| {
+                    run.analysis = Some(stackspan_core::change_analysis::analyze(&[], 0));
+                    run.plan = Some(plan.clone());
+                    run.jobs = vec![job.clone()];
+                    run.status = crate::store::RunState::Executing;
+                },
+            )
+            .await
+            .unwrap();
+        received.run_id
+    }
+
+    #[tokio::test]
+    async fn infrastructure_failures_retry_within_the_limit_and_failed_checks_never_do() {
+        use serde_json::json;
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let github = MockServer::start().await;
+        let base = url::Url::parse(&format!("{}/", github.uri())).unwrap();
+        let state = state_with(Some(
+            GitHubClient::with_base_urls(base.clone(), base).unwrap(),
+        ));
+        let app = router(state.clone());
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+            .mount(&github)
+            .await;
+        // Runs 950-952 fail while installing dependencies; 960 in its tests.
+        for (id, step) in [
+            (950, "Install dependencies"),
+            (951, "Install dependencies"),
+            (952, "Install dependencies"),
+            (960, "Unit tests"),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/octo/app/actions/runs/{id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id": id, "event": "workflow_dispatch", "path": ".github/workflows/stackspan-ci.yml",
+                    "head_branch": "main", "head_sha": "f".repeat(40), "status": "completed",
+                    "conclusion": "failure", "run_attempt": 1,
+                    "html_url": format!("https://github.com/octo/app/actions/runs/{id}"),
+                    "repository": { "id": 7 }
+                })))
+                .mount(&github)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/octo/app/actions/runs/{id}/artifacts")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "artifacts": [] })))
+                .mount(&github)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/octo/app/actions/runs/{id}/jobs")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "jobs": [
+                    { "conclusion": "skipped", "steps": [] },
+                    { "conclusion": "failure", "steps": [
+                        { "name": "Set up job", "conclusion": "success", "number": 1 },
+                        { "name": step, "conclusion": "failure", "number": 4 },
+                        { "name": "Post Set up Node.js", "conclusion": "failure", "number": 9 }
+                    ] }
+                ] })))
+                .mount(&github)
+                .await;
+        }
+        for (attempt, id) in [("2", 951), ("3", 952)] {
+            Mock::given(method("POST"))
+                .and(path("/repos/octo/app/actions/workflows/stackspan-ci.yml/dispatches"))
+                .and(body_partial_json(json!({ "inputs": { "tool": "unit_tests", "attempt": attempt } })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "workflow_run_id": id, "html_url": format!("https://github.com/octo/app/actions/runs/{id}")
+                })))
+                .expect(1)
+                .mount(&github)
+                .await;
+        }
+        let cookie = format!(
+            "stackspan_session={}",
+            session_key().encode(&OnboardingSession::new(
+                42,
+                7,
+                "octo/app".into(),
+                "main".into(),
+                "octo".into()
+            ))
+        );
+        let latest = |run: &crate::store::StoredRun| {
+            run.jobs
+                .iter()
+                .map(|j| {
+                    (
+                        j.attempt,
+                        j.status,
+                        j.failure.as_ref().map(|f| (f.class, f.retry)),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        use crate::store::RunState;
+        use stackspan_core::dispatch::JobStatus::{Dispatched, Failed};
+        use stackspan_core::failure::FailureClass::{CheckFailed, Infrastructure};
+
+        // The recommended policy allows one automatic retry per check.
+        let run_id = running_run(&state, 5).await;
+        let run = crate::collector::collect(&state, 7, &run_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, RunState::Executing);
+        assert_eq!(
+            latest(&run),
+            [
+                (1, Failed, Some((Infrastructure, true))),
+                (2, Dispatched, None)
+            ]
+        );
+        assert_eq!(
+            run.jobs[0].failure.as_ref().unwrap().step.as_deref(),
+            Some("Install dependencies")
+        );
+        // The retry failed the same way: the limit is spent, so it stops.
+        let run = crate::collector::collect(&state, 7, &run_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, RunState::ChecksFailed);
+        assert_eq!(latest(&run)[1], (2, Failed, Some((Infrastructure, false))));
+        // A person can still try again.
+        let uri = format!("/repositories/7/runs/{run_id}/retry");
+        let retried = post(&app, &uri, &cookie, json!({ "node_id": "unit_tests" })).await;
+        assert_eq!(retried.status(), StatusCode::OK);
+        let run = json_body(retried).await["run"].clone();
+        assert_eq!(run["status"], "executing");
+        assert_eq!(run["jobs"][1]["failure"]["retried_by"], "octo");
+        assert_eq!(
+            (
+                run["jobs"][2]["attempt"].as_u64(),
+                run["jobs"][2]["status"].as_str()
+            ),
+            (Some(3), Some("dispatched"))
+        );
+        // Asking twice doesn't start two.
+        let twice = post(&app, &uri, &cookie, json!({ "node_id": "unit_tests" })).await;
+        assert_eq!(twice.status(), StatusCode::CONFLICT);
+
+        // A failed test is the pull request's to fix: no retry either way.
+        let failing = running_run(&state, 6).await;
+        state
+            .store
+            .transition(7, &failing, &[RunState::Executing], &|run| {
+                run.jobs[0].workflow_run_id = Some(960)
+            })
+            .await
+            .unwrap();
+        let run = crate::collector::collect(&state, 7, &failing, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, RunState::ChecksFailed);
+        assert_eq!(latest(&run), [(1, Failed, Some((CheckFailed, false)))]);
+        let refused = post(
+            &app,
+            &format!("/repositories/7/runs/{failing}/retry"),
+            &cookie,
+            json!({ "node_id": "unit_tests" }),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert!(
+            json_body(refused).await["message"]
+                .as_str()
+                .unwrap()
+                .contains("Push a fix")
+        );
+
+        // Both retries are in the first run's history: the policy's, then octo's.
+        let run = state.store.run(7, &run_id).await.unwrap().unwrap();
+        let retries: Vec<_> = run
+            .events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::audit::EventKind::RetryRequested { attempt, .. } => {
+                    Some((*attempt, e.actor.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries, [(2, None), (3, Some("octo".into()))]);
+        let results = run
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, crate::audit::EventKind::Result { .. }))
+            .count();
+        assert_eq!(results, 2);
+        let failing = state.store.run(7, &failing).await.unwrap().unwrap();
+        assert!(matches!(
+            &failing.events.last().unwrap().kind,
+            crate::audit::EventKind::Refused { action, .. } if action == "retry unit_tests"
+        ));
     }
 
     #[tokio::test]

@@ -130,7 +130,27 @@ export type LiveRun = {
   gate?: Gate | null;
   /** A maintainer's approval or rejection. */
   decision?: Decision | null;
+  /** The audit history, oldest first (`audit::RunEvent`). */
+  events?: RunEvent[];
 };
+
+/** One audit event (FR-15). `actor` is a GitHub login; null is Stackspan or GitHub. */
+export type RunEvent = { at: number; actor: string | null } & (
+  | { kind: "started"; trigger: string; head_sha: string }
+  | { kind: "analyzed"; files: number; conditions: string[] }
+  | { kind: "analysis_failed"; reason: string }
+  | { kind: "planned"; revision: number; policy_version: number | null; planner: string; checks: string[]; corrections: number }
+  | { kind: "plan_revised"; revision: number; added: string[]; from: string; reason: string }
+  | { kind: "revision_refused"; from: string; reason: string }
+  | { kind: "dispatched"; node: string; attempt: number; workflow_run_id: number | null }
+  | { kind: "dispatch_failed"; node: string; attempt: number; reason: string }
+  | { kind: "result"; node: string; attempt: number; status: Job["status"]; class: JobFailure["class"] | null; step: string | null; workflow_run_id: number | null }
+  | { kind: "retry_requested"; node: string; attempt: number }
+  | { kind: "gate_evaluated"; ready: boolean; policy_version: number | null; blockers: number }
+  | { kind: "decided"; approved: boolean; manifest_digest: string | null }
+  | { kind: "refused"; action: string; reason: string }
+  | { kind: "superseded"; by_run: string }
+);
 
 /** Why the policy requires a check (`stackspan_core::release::Because`). */
 export type Because = { kind: "required" } | { kind: "condition"; condition: string } | { kind: "evidence"; from: string };
@@ -221,6 +241,17 @@ export type Job = {
     /** Columns the migration check reported dropped, as `table.column`. */
     dropped_columns?: string[];
   } | null;
+  /** For a check that didn't pass (`stackspan_core::failure::Failure`). */
+  failure?: JobFailure | null;
+};
+
+/** What kind of failure, and whether another attempt starts (FR-10). */
+export type JobFailure = {
+  class: "infrastructure" | "configuration" | "check_failed" | "integrity";
+  /** The workflow step that failed, as GitHub names it. */
+  step: string | null;
+  retry: boolean;
+  retried_by?: string | null;
 };
 
 /** `stackspan_core::plan::CompiledPlan`: what may run, after the compiler. */
@@ -317,6 +348,8 @@ export const api = {
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/collect`, { method: "POST", body: {} }),
   analyzeRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/analyze`, { method: "POST", body: {} }),
+  retryCheck: (repositoryId: number, runId: string, nodeId: string) =>
+    call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/retry`, { method: "POST", body: { node_id: nodeId } }),
   decideRun: (repositoryId: number, runId: string, decision: { approve: boolean; head_sha: string; plan_revision: number; note?: string }) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/decision`, { method: "POST", body: decision }),
   run: (repositoryId: number, runId: string) =>

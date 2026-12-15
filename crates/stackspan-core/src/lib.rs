@@ -1,5 +1,6 @@
 pub mod change_analysis;
 pub mod dispatch;
+pub mod failure;
 pub mod onboarding;
 pub mod plan;
 pub mod preview_target;

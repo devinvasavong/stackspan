@@ -342,6 +342,7 @@ mod tests {
                 collected_at: 2,
                 dropped_columns: Vec::new(),
             }),
+            failure: None,
         }
     }
 

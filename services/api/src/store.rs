@@ -306,6 +306,9 @@ pub struct StoredRun {
     /// A maintainer's approval or rejection (FR-13).
     #[serde(default)]
     pub decision: Option<Decision>,
+    /// The audit history, oldest first (FR-15; see audit.rs).
+    #[serde(default)]
+    pub events: Vec<crate::audit::RunEvent>,
     /// Bumped by every `transition`, which saves only if nobody else saved
     /// in between: a run can return to the same status (executing →
     /// dispatching → executing), so the status alone can't detect that.
@@ -371,6 +374,14 @@ impl StoredRun {
             dispatch_claim: None,
             gate: None,
             decision: None,
+            events: vec![crate::audit::RunEvent::new(
+                created_at,
+                Some(event.sender.clone()),
+                crate::audit::EventKind::Started {
+                    trigger: event.action.clone(),
+                    head_sha: event.head_sha.clone(),
+                },
+            )],
             version: 0,
         }
     }
@@ -475,8 +486,7 @@ impl Store {
                     return Ok(None);
                 };
                 if PLANNABLE.contains(&run.status) {
-                    run.status = RunState::Planned;
-                    run.plan = Some(plan);
+                    apply_plan(run, &plan);
                 }
                 Ok(Some(run.clone()))
             }
@@ -493,6 +503,13 @@ impl Store {
         from: &'static [RunState],
         change: &(dyn Fn(&mut StoredRun) + Send + Sync),
     ) -> Result<Transition, StoreError> {
+        // Every change is audited in the same write (audit.rs).
+        let audited = |run: &mut StoredRun| {
+            let before = run.clone();
+            change(run);
+            crate::audit::record(&before, run, now());
+        };
+        let change: &(dyn Fn(&mut StoredRun) + Send + Sync) = &audited;
         match self {
             Self::Memory(store) => {
                 let mut runs = store.runs.lock().unwrap_or_else(PoisonError::into_inner);
@@ -511,6 +528,20 @@ impl Store {
             }
             Self::DynamoDb(store) => store.transition(repository_id, run_id, from, change).await,
         }
+    }
+
+    /// Records an event that changes nothing else, such as a refused request.
+    pub async fn append_event(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        event: crate::audit::RunEvent,
+    ) -> Result<(), StoreError> {
+        self.transition(repository_id, run_id, ALL_STATES, &|run| {
+            crate::audit::append(run, vec![event.clone()]);
+        })
+        .await
+        .map(|_| ())
     }
 
     pub async fn run(
@@ -588,8 +619,10 @@ impl MemoryStore {
                 if let Some((_, old_id)) = &previous
                     && let Some(old) = list.iter_mut().find(|r| r.id == *old_id)
                 {
+                    let before = old.clone();
                     old.status = RunState::Superseded;
                     old.superseded_by = Some(run.id.clone());
+                    crate::audit::record(&before, old, received_at);
                 }
                 heads.insert(key, (event.head_sha.clone(), run.id.clone()));
                 list.push(run.clone());
@@ -1094,8 +1127,10 @@ impl DynamoStore {
                 if let Some(old_id) = &previous_run
                     && let Some(mut old) = self.run_once(event.repository_id, old_id).await?
                 {
+                    let before = old.clone();
                     old.status = RunState::Superseded;
                     old.superseded_by = Some(run.id.clone());
+                    crate::audit::record(&before, &mut old, received_at);
                     self.put_run(&old, false).await?;
                 }
                 (run.id, previous_sha, true)
@@ -1265,8 +1300,7 @@ impl DynamoStore {
         if !PLANNABLE.contains(&run.status) {
             return Ok(Some(run));
         }
-        run.status = RunState::Planned;
-        run.plan = Some(plan.clone());
+        apply_plan(&mut run, plan);
         if self.put_run_if(&run, Expect::Status(PLANNABLE)).await? {
             Ok(Some(run))
         } else {
@@ -1379,6 +1413,24 @@ pub enum Transition {
     Missing,
 }
 
+/// Every status, for a change allowed whatever the run's state.
+const ALL_STATES: &[RunState] = &[
+    RunState::Queued,
+    RunState::Analyzed,
+    RunState::AnalysisFailed,
+    RunState::Planned,
+    RunState::Dispatching,
+    RunState::Executing,
+    RunState::DispatchFailed,
+    RunState::ChecksPassed,
+    RunState::ChecksFailed,
+    RunState::AwaitingApproval,
+    RunState::Blocked,
+    RunState::ReleaseReady,
+    RunState::Rejected,
+    RunState::Superseded,
+];
+
 /// A plan replaces only an analyzed run's wait: never a superseded run.
 const PLANNABLE: &[RunState] = &[RunState::Analyzed];
 
@@ -1412,7 +1464,20 @@ fn status_name(status: RunState) -> &'static str {
     }
 }
 
+fn apply_plan(run: &mut StoredRun, plan: &CompiledPlan) {
+    let before = run.clone();
+    run.status = RunState::Planned;
+    run.plan = Some(plan.clone());
+    crate::audit::record(&before, run, now());
+}
+
 fn apply_analysis(run: &mut StoredRun, outcome: &Result<ChangeAnalysis, String>) {
+    let before = run.clone();
+    apply(run, outcome);
+    crate::audit::record(&before, run, now());
+}
+
+fn apply(run: &mut StoredRun, outcome: &Result<ChangeAnalysis, String>) {
     match outcome {
         Ok(analysis) => {
             run.status = RunState::Analyzed;

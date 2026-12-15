@@ -173,6 +173,7 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
                         dispatched_at: now(),
                         error: None,
                         evidence: None,
+                        failure: None,
                     });
                     continue;
                 }
@@ -188,6 +189,7 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
                         dispatched_at: now(),
                         error: Some(message),
                         evidence: None,
+                        failure: None,
                     });
                     continue;
                 }
@@ -228,6 +230,7 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
                 dispatched_at: now(),
                 error: None,
                 evidence: None,
+                failure: None,
             },
             Err(message) => Job {
                 node_id: node.id.clone(),
@@ -239,6 +242,7 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
                 dispatched_at: now(),
                 error: Some(message),
                 evidence: None,
+                failure: None,
             },
         });
     }

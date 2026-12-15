@@ -1,4 +1,4 @@
-import type { Job, LiveRun } from "./api";
+import type { Job, JobFailure, LiveRun } from "./api";
 
 export const conditionLabels: Record<string, string> = {
   database_schema_changed: "Database schema changed",
@@ -75,3 +75,34 @@ function blockerCount(run: LiveRun) {
   const n = gate ? gate.blockers.length + gate.checks.filter((c) => c.blocker).length : 0;
   return n === 1 ? "1 problem" : `${n} problems`;
 }
+
+/** Short names for failure classes, for badges. */
+export const failureLabels: Record<JobFailure["class"], string> = {
+  infrastructure: "Infrastructure",
+  configuration: "Setup",
+  check_failed: "Check failed",
+  integrity: "Doesn't count",
+};
+
+/** What to do about a job's failure, in one sentence. */
+export function failureAdvice(job: Job): string | null {
+  const f = job.failure;
+  if (!f) return null;
+  const at = f.step ? `“${f.step}” failed` : null;
+  switch (f.class) {
+    case "infrastructure":
+      return `${at ? `${at}: ` : ""}a runner, network or GitHub problem, not the code. ${
+        f.retry ? "Stackspan is retrying it." : "The policy's automatic retries are used up; retry it once things are healthy."
+      }`;
+    case "configuration":
+      return `${at ? `${at}: ` : ""}the workflow, repository variables or cloud setup need a fix. Fix it, then retry. If the code itself is at fault, push a fix instead.`;
+    case "check_failed":
+      return `${at ? `${at}: ` : ""}the check found a problem in this commit. Push a fix to start a new run.`;
+    case "integrity":
+      return "This result isn't the run Stackspan dispatched, so it can't count or be retried. Push again to start a new run.";
+  }
+}
+
+/** Whether a person may ask for another attempt (`failure::retryable_by_hand`). */
+export const retryableByHand = (job: Job) =>
+  !!job.failure && !job.failure.retry && (job.failure.class === "infrastructure" || job.failure.class === "configuration") && job.attempt < 10;

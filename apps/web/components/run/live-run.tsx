@@ -16,7 +16,8 @@ import type { Tone } from "@/lib/status";
 import { toast } from "../ui/toast";
 import { runState, triggerLabel } from "./live-runs";
 import { ReleaseGate } from "./release-gate";
-import { conditionLabels, latestJobs, runProgress, toolLabels } from "@/lib/run-format";
+import { RunActivity } from "./run-activity";
+import { conditionLabels, failureAdvice, failureLabels, latestJobs, retryableByHand, runProgress, toolLabels } from "@/lib/run-format";
 
 const kindLabels: Record<ChangeAnalysis["files"][number]["kind"], string> = {
   migration: "Migration",
@@ -144,6 +145,8 @@ export function LiveRunDetail({ runId }: { runId: string }) {
       {run.analysis && (
         <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} baseRef={run.base_ref} />
       )}
+
+      <RunActivity run={run} />
     </>
   );
 }
@@ -264,6 +267,20 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
     if (result.data.run.plan) toast(`Planned ${result.data.run.plan.nodes.length} checks`);
   }
 
+  async function retry(nodeId: string) {
+    if (working) return;
+    setWorking(true);
+    const result = await api.retryCheck(repositoryId, run.id, nodeId);
+    setWorking(false);
+    if (!result.ok) {
+      setFailure(result.data.message);
+      return;
+    }
+    setFailure(null);
+    onUpdated(result.data.run);
+    toast(`Retrying ${toolLabels[nodeId] ?? nodeId}`);
+  }
+
   async function dispatch() {
     if (working) return;
     setWorking(true);
@@ -368,8 +385,22 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
         </Notice>
       );
     }
+    // Running retries: the attempt before each running one asked for it.
+    const retries = [...latestJobs(run.jobs).values()]
+      .filter((j) => j.status === "dispatched" && j.attempt > 1)
+      .map((j) => run.jobs.find((p) => p.node_id === j.node_id && p.attempt === j.attempt - 1))
+      .filter((p): p is Job => !!p?.failure?.retry);
     return (
       <Notice tone="info" title="Checks are running in GitHub Actions">
+        {retries.map((p) => (
+          <p key={p.node_id}>
+            Retrying {toolLabels[p.node_id] ?? p.node_id}{" "}
+            {p.failure?.retried_by
+              ? `as ${p.failure.retried_by} asked`
+              : `after ${p.failure?.class === "infrastructure" ? "an infrastructure failure" : "a failure"}, as the policy allows`}
+            .
+          </p>
+        ))}
         {running === 1 ? "1 workflow is" : `${running} workflows are`} checking commit{" "}
         <span className="mono">{run.head_sha.slice(0, 7)}</span>. Results are read from GitHub as each one finishes, and the checks that wait on them start then.
       </Notice>
@@ -417,16 +448,38 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
         </Notice>
       );
     }
+    const retryable = stopped.filter(retryableByHand);
     return (
-      <Notice tone="danger" title={stopped.length === 1 ? "A check didn't pass" : `${stopped.length} checks didn't pass`}>
-        <ul>
+      <Notice
+        tone="danger"
+        role={failure ? "alert" : undefined}
+        title={stopped.length === 1 ? "A check didn't pass" : `${stopped.length} checks didn't pass`}
+      >
+        <ul className="stopped-checks">
           {stopped.map((j) => (
             <li key={j.node_id}>
-              <strong>{toolLabels[j.node_id] ?? j.node_id}</strong>: {j.error ?? "It didn't pass."}
+              <div className="stopped-check-head">
+                <strong>{toolLabels[j.node_id] ?? j.node_id}</strong>
+                {j.failure ? <Badge variant="outline">{failureLabels[j.failure.class]}</Badge> : null}
+                {retryableByHand(j) ? (
+                  <button
+                    type="button"
+                    className="button button-secondary button-sm"
+                    onClick={() => retry(j.node_id)}
+                    aria-disabled={working || undefined}
+                  >
+                    Retry {toolLabels[j.node_id] ?? j.node_id}
+                  </button>
+                ) : null}
+              </div>
+              <span>{failureAdvice(j) ?? j.error ?? "It didn't pass."}</span>
+              {j.failure?.class === "integrity" && j.error ? <span className="muted">{j.error}</span> : null}
             </li>
           ))}
         </ul>
-        Checks that wait on {stopped.length === 1 ? "it" : "them"} didn&apos;t run. Push a fix to start a new run.
+        {failure ? <p className="field-error">{failure}</p> : null}
+        Checks that wait on {stopped.length === 1 ? "it" : "them"} didn&apos;t run.
+        {retryable.length === stopped.length ? " Retrying runs them afterwards." : retryable.length > 0 ? " Retry what can be retried, or push a fix to start a new run." : " Push a fix to start a new run."}
       </Notice>
     );
   }
@@ -725,6 +778,11 @@ function PlanView({
                         </div>
                       ) : null}
                       {job?.error && job.status !== "succeeded" ? <p className="plan-node-error">{job.error}</p> : null}
+                      {job?.failure && job.status !== "dispatched" ? (
+                        <p className="plan-node-failure">
+                          <Badge variant="outline">{failureLabels[job.failure.class]}</Badge> {failureAdvice(job)}
+                        </p>
+                      ) : null}
                       {job?.evidence ? <EvidenceLine job={job} /> : null}
                     </li>
                   );
