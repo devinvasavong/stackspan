@@ -99,3 +99,27 @@ variable "preview_aws_region" {
   type        = string
   default     = ""
 }
+
+variable "api_throttle_rate_limit" {
+  description = "Steady requests per second the HTTP API accepts across all routes. The dashboard polls, so leave room for a few open tabs."
+  type        = number
+  default     = 20
+}
+
+variable "api_throttle_burst_limit" {
+  description = "Requests the HTTP API accepts at once above the steady rate."
+  type        = number
+  default     = 40
+}
+
+variable "budget_alert_email" {
+  description = "Where AWS Budgets sends cost alerts. Empty: no budget is created. Set it in terraform.tfvars, which is not committed."
+  type        = string
+  default     = ""
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly cost budget for the whole AWS account, in US dollars. Alerts at 80% of actual spend and when the forecast passes 100%."
+  type        = number
+  default     = 10
+}

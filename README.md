@@ -4,6 +4,8 @@ Stackspan is an evidence-led release control plane for GitHub pull requests. For
 
 Built for an AWS hackathon. The product requirements are in [PRD.md](./PRD.md); [Status](#status) lists what is implemented, simulated and not yet built.
 
+![A Stackspan run revising its plan: the migration compatibility check reports that legacy_newsletter.email was dropped, so a data migration check is added at revision 2 and the run waits for approval.](docs/media/scenes/replan.png)
+
 ## What is here
 
 - `apps/web` — Next.js dashboard: onboarding, runs, plans and their revisions, the release gate and approval, audit log, policy editor, preview target, usage, and the public demo. Every page reads the API.
@@ -194,6 +196,8 @@ References: [AWS announcement](https://aws.amazon.com/blogs/aws/aws-builds-new-p
      -var web_origin=<dashboard origin> -var bedrock_model_id=<model or inference profile>
    terraform -chdir=infra/terraform apply   # same -var flags
    ```
+
+   To get a cost alert, put `budget_alert_email = "<your address>"` in `infra/terraform/terraform.tfvars`, which is not committed; `monthly_budget_usd` sets the amount (10 by default). The API rejects requests above 20 a second (bursts of 40) with a 429; `api_throttle_rate_limit` and `api_throttle_burst_limit` change that.
 
 5. Put the API's secrets into the Secrets Manager secret Terraform created. Terraform makes only the empty secret, so the values never enter Terraform state. The script reads them from `services/api/.env` (`GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, `SESSION_SECRET`, which is required on Lambda) and the `.pem` file at `GITHUB_APP_PRIVATE_KEY_PATH`, and pipes them to the AWS CLI without printing them:
 

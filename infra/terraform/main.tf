@@ -233,6 +233,13 @@ resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.http.id
   name        = "$default"
   auto_deploy = true
+
+  # A ceiling on what a flood of requests can cost: the server caps checks
+  # and model calls, but not requests. Over the limit, callers get a 429.
+  default_route_settings {
+    throttling_rate_limit  = var.api_throttle_rate_limit
+    throttling_burst_limit = var.api_throttle_burst_limit
+  }
 }
 
 resource "aws_lambda_permission" "api_gateway" {
