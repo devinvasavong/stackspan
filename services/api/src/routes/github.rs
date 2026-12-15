@@ -76,7 +76,7 @@ pub async fn setup_callback(
     // The browser arrived here from github.com. Send it back to the dashboard,
     // which reads `result` and shows the next step.
     let back = format!(
-        "{}/repositories/connect?result={}",
+        "{}/dashboard/repositories/connect?result={}",
         state.web_origin.to_str().unwrap_or_default(),
         outcome.code()
     );

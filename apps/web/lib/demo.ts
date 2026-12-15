@@ -1,3 +1,4 @@
+import { routes } from "./routes";
 import type { DemoRecording } from "./api";
 
 /** The public demo's three prepared changes to the sandbox storefront (PRD §15). */
@@ -23,8 +24,8 @@ export const demoScenarios = [
 ] as const;
 
 export const demoRoutes = {
-  run: (runId: string) => `/demo/runs/${encodeURIComponent(runId)}`,
-  recording: (scenario: string) => `/demo/recordings/${encodeURIComponent(scenario)}`,
+  run: (runId: string) => `${routes.demo}/runs/${encodeURIComponent(runId)}`,
+  recording: (scenario: string) => `${routes.demo}/recordings/${encodeURIComponent(scenario)}`,
 };
 
 /**

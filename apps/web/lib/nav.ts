@@ -58,9 +58,9 @@ export const segmentLabels: Record<string, string> = {
 };
 
 /** Path prefixes with no page of their own: left out of breadcrumbs. */
-export const pagelessPaths = new Set(["/demo/runs", "/demo/recordings"]);
+export const pagelessPaths = new Set([routes.overview, `${routes.demo}/runs`, `${routes.demo}/recordings`]);
 
 export function isCurrent(pathname: string, href: string) {
-  if (href === "/") return pathname === "/";
+  if (href === routes.overview) return pathname === href;
   return pathname === href || pathname.startsWith(`${href}/`);
 }

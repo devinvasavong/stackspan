@@ -1276,7 +1276,7 @@ mod tests {
     }
 
     const WEBHOOK_SECRET: &[u8] = b"webhook-test-secret";
-    const CONNECT_PAGE: &str = "http://localhost:3000/repositories/connect?result=";
+    const CONNECT_PAGE: &str = "http://localhost:3000/dashboard/repositories/connect?result=";
 
     #[tokio::test]
     async fn callback_rejects_a_missing_or_wrong_state() {

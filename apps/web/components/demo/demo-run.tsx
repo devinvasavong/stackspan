@@ -12,6 +12,7 @@ import { LoadError, TableSkeleton } from "../ui/live-states";
 import { Notice } from "../ui/notice";
 import { PageHeader } from "../ui/page-header";
 import { Badge } from "../ui/status";
+import { routes } from "@/lib/routes";
 
 const IN_PROGRESS: LiveRun["status"][] = ["queued", "analyzed", "planned", "dispatching", "executing"];
 
@@ -70,7 +71,7 @@ function DemoFrame({ run, tab, label, tabBase }: { run: LiveRun; tab: RunTab; la
           </span>
         }
         actions={
-          <Link className="button button-secondary" href="/demo">
+          <Link className="button button-secondary" href={routes.demo}>
             All scenarios
           </Link>
         }
@@ -117,7 +118,7 @@ export function DemoRun({ runId, tab }: { runId: string; tab: RunTab }) {
         <PageHeader title="Demo run" />
         {error.status === 404 ? (
           <Notice tone="warning" title="Run not found">
-            There&apos;s no demo run with this id. <Link className="text-link" href="/demo">See the scenarios</Link>.
+            There&apos;s no demo run with this id. <Link className="text-link" href={routes.demo}>See the scenarios</Link>.
           </Notice>
         ) : (
           <LoadError title="Couldn't load the run" message={error.message} onRetry={() => location.reload()} />
@@ -169,7 +170,7 @@ export function DemoRecording({ scenario, tab }: { scenario: string; tab: RunTab
       <>
         <PageHeader title="Recorded run" />
         <Notice tone="warning" title="No recording for this scenario">
-          <Link className="text-link" href="/demo">Launch it live</Link> instead.
+          <Link className="text-link" href={routes.demo}>Launch it live</Link> instead.
         </Notice>
       </>
     );
