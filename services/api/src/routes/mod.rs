@@ -677,6 +677,139 @@ mod tests {
         received.run_id
     }
 
+    /// The health check gets the Amplify job the deployment reported. A report
+    /// GitHub couldn't serve is read again before anything else starts.
+    #[tokio::test]
+    async fn the_health_check_receives_the_deployment_it_checks() {
+        use serde_json::json;
+        use std::io::Write;
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let github = MockServer::start().await;
+        let base = url::Url::parse(&format!("{}/", github.uri())).unwrap();
+        let state = state_with(Some(
+            GitHubClient::with_base_urls(base.clone(), base).unwrap(),
+        ));
+        let target = stackspan_core::preview_target::PreviewTargetInput {
+            amplify_app_id: "d1a2b3c4d5e6f7".into(),
+            role_arn: "arn:aws:iam::123456789012:role/stackspan-preview".into(),
+            ..stackspan_core::preview_target::PreviewTargetInput::starter("us-east-1")
+        }
+        .validate("main")
+        .target
+        .unwrap();
+        state
+            .store
+            .save_preview_target(7, &target, "octo".into())
+            .await
+            .unwrap();
+
+        let run_id = running_run(&state, 8).await;
+        let plan: stackspan_core::plan::CompiledPlan = serde_json::from_value(json!({
+            "revision": 1, "policy_version": null, "summary": "s", "planner": "policy",
+            "corrections": [], "estimated_minutes": 10, "within_limits": true,
+            "nodes": [
+                { "id": "deploy_preview", "depends_on": [], "origin": { "kind": "required" }, "reason": "r" },
+                { "id": "preview_health", "depends_on": ["deploy_preview"], "origin": { "kind": "required" }, "reason": "r" }
+            ]
+        }))
+        .unwrap();
+        state
+            .store
+            .transition(7, &run_id, &[crate::store::RunState::Executing], &|run| {
+                run.plan = Some(plan.clone());
+                run.jobs[0].node_id = "deploy_preview".into();
+                run.jobs[0].workflow = "stackspan-preview.yml".into();
+            })
+            .await
+            .unwrap();
+
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+            .mount(&github)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/actions/runs/950"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 950, "event": "workflow_dispatch", "path": ".github/workflows/stackspan-preview.yml",
+                "head_branch": "main", "head_sha": "f".repeat(40), "status": "completed",
+                "conclusion": "success", "run_attempt": 1,
+                "html_url": "https://github.com/octo/app/actions/runs/950",
+                "repository": { "id": 7 }
+            })))
+            .mount(&github)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/actions/runs/950/artifacts"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "artifacts": [
+                { "id": 77, "name": "stackspan-evidence-deploy_preview-1", "digest": "sha256:ab",
+                  "size_in_bytes": 300, "expired": false }
+            ] })),
+            )
+            .mount(&github)
+            .await;
+        let mut report = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut report);
+        zip.start_file(
+            "stackspan-evidence.json",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(br#"{"schema":1,"status":"success","deployment_id":"7"}"#)
+            .unwrap();
+        zip.finish().unwrap();
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/actions/artifacts/77/zip"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&github)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/actions/artifacts/77/zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(report.into_inner()))
+            .mount(&github)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/repos/octo/app/actions/workflows/stackspan-preview.yml/dispatches",
+            ))
+            .and(body_partial_json(json!({ "inputs": {
+                "tool": "preview_health", "deployment_id": "7"
+            } })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "workflow_run_id": 951, "html_url": "https://github.com/octo/app/actions/runs/951"
+            })))
+            .expect(1)
+            .mount(&github)
+            .await;
+
+        let run = crate::collector::collect(&state, 7, &run_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(run.collect_error.is_some());
+        assert_eq!(run.jobs.len(), 1);
+        assert_eq!(
+            run.jobs[0].status,
+            stackspan_core::dispatch::JobStatus::Dispatched
+        );
+
+        let run = crate::collector::collect(&state, 7, &run_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let health = run
+            .jobs
+            .iter()
+            .find(|j| j.node_id == "preview_health")
+            .unwrap();
+        assert_eq!(health.workflow_run_id, Some(951), "{:?}", health.error);
+    }
+
     /// A run planned with one check, `unit_tests`, that hasn't started.
     async fn planned_run(state: &AppState, number: u64) -> String {
         let received = state

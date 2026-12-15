@@ -341,6 +341,7 @@ mod tests {
                 },
                 collected_at: 2,
                 dropped_columns: Vec::new(),
+                deployment_id: None,
             }),
             failure: None,
         }

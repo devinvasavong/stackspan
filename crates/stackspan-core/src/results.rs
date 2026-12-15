@@ -58,6 +58,12 @@ pub struct Evidence {
     /// only add checks (FR-09), never pass one.
     #[serde(default)]
     pub dropped_columns: Vec<String>,
+    /// The Amplify job `deploy_preview` started, from its own report. The
+    /// preview workflow never runs the pull request's code, and
+    /// `preview_health` checks with Amplify that this job deployed the run's
+    /// commit, so a wrong number fails that check instead of passing it.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
 }
 
 /// What to do with a dispatched job after reading its workflow run.
@@ -109,6 +115,14 @@ pub fn reported_dropped_columns(summary: &[u8]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Reads `deployment_id` from the preview deployment's evidence summary:
+/// 1 to 20 digits, as the workflow's input requires. Anything else is `None`.
+pub fn reported_deployment_id(summary: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<serde_json::Value>(summary).ok()?;
+    let id = value["deployment_id"].as_str()?;
+    ((1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
+}
+
 /// The build's output artifact, as the workflow names it.
 pub fn build_artifact(sha: &str) -> String {
     format!("build-{sha}")
@@ -132,6 +146,7 @@ pub fn judge(
         artifacts: artifacts.to_vec(),
         collected_at: now,
         dropped_columns: Vec::new(),
+        deployment_id: None,
     };
     let inconclusive = |why: String| Outcome::Finished {
         status: JobStatus::Inconclusive,
@@ -408,5 +423,21 @@ mod tests {
         // (a later attempt of unit_tests is still running)
         stopped.last_mut().unwrap().attempt = 2;
         assert_eq!(progress(&plan, &stopped), Progress::Running);
+    }
+
+    #[test]
+    fn only_a_plain_number_is_read_as_the_deployment() {
+        let read = |s: &str| reported_deployment_id(s.as_bytes());
+        assert_eq!(read(r#"{"deployment_id":"7"}"#).as_deref(), Some("7"));
+        for bad in [
+            r#"{"deployment_id":null}"#,
+            r#"{"deployment_id":""}"#,
+            r#"{"deployment_id":"7; ls"}"#,
+            r#"{"deployment_id":"123456789012345678901"}"#,
+            r#"{"details":{}}"#,
+            "not json",
+        ] {
+            assert_eq!(read(bad), None, "{bad}");
+        }
     }
 }
