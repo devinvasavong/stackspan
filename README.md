@@ -1,4 +1,9 @@
-# Stackspan
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.png">
+    <img src="docs/media/logo-light.png" alt="Stackspan" width="320">
+  </picture>
+</h1>
 
 Stackspan is an evidence-led release control plane for GitHub pull requests. For each change it reads what changed, plans the checks the release policy requires (Amazon Bedrock may propose more), runs them as fixed GitHub Actions workflows, revises the plan when a check's real output calls for more evidence, and deploys a verified preview to AWS Amplify. A deterministic gate, not the model, decides whether a run is release-ready, and only a maintainer can approve it. Approval records a release-ready decision and an evidence manifest; Stackspan never deploys to production.
 
@@ -116,6 +121,8 @@ The API reads `services/api/.env` wherever it is started from.
 
 Open <http://localhost:3000/dashboard/repositories/connect> and choose **Install on GitHub**. On GitHub, choose **Only select repositories** and pick one. GitHub sends you to the API's callback, which verifies the install and redirects back to the connect page with `?result=` saying how it went. With exactly one repository, a signed session cookie remembers it for one hour; otherwise the page says how to fix the repository selection.
 
+If the app is already installed, for example from GitHub's own pages, or the hour is up, choose **Connect existing install**. GitHub only asks you to sign in, and Stackspan finds the install.
+
 The connect page then shows each step's real state:
 
 - **Step 2** asks the API for a token limited to that repository with read-only contents access, and looks for `.github/workflows/stackspan-ci.yml`, `.github/workflows/stackspan-preview.yml` and `stackspan.policy.yml` on the default branch. Missing files are listed; **Check again** re-runs the check after you add them.
@@ -196,6 +203,8 @@ References: [AWS announcement](https://aws.amazon.com/blogs/aws/aws-builds-new-p
      -var web_origin=<dashboard origin> -var bedrock_model_id=<model or inference profile>
    terraform -chdir=infra/terraform apply   # same -var flags
    ```
+
+   The public demo is on by default, using `stackspan-demo`; `demo_repository`, `demo_repository_id`, `demo_pulls` and `demo_launches_per_day` change it, and an empty `demo_repository` turns it off. Its runs need the preview health check, so connect the demo repository once and save its preview target (step 7).
 
    To get a cost alert, put `budget_alert_email = "<your address>"` in `infra/terraform/terraform.tfvars`, which is not committed; `monthly_budget_usd` sets the amount (10 by default). The API rejects requests above 20 a second (bursts of 40) with a 429; `api_throttle_rate_limit` and `api_throttle_burst_limit` change that.
 

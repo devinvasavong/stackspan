@@ -1,6 +1,7 @@
 "use client";
 
 import { Bar, Check } from "@/components/stageshow-kit";
+import { Logo } from "@/components/brand/logo";
 import "./stackspan-look.css";
 
 const NAV = ["Overview", "Runs", "Audit log"];
@@ -24,12 +25,7 @@ export function Sidebar({ current, filler = 1 }: { current: string; filler?: num
   return (
     <div className="sx-side">
       <div className="sx-brand">
-        <span className="sx-brand-mark" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.75" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M5 19 12 5l7 14M8.5 13h7" />
-          </svg>
-        </span>
-        Stackspan
+        <Logo height={18} />
       </div>
       {NAV.map(item)}
       <div className="sx-nav-gap" />

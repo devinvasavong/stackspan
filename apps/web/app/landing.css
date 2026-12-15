@@ -101,21 +101,12 @@ html:has(.landing) {
 }
 
 .ln-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 22px;
-  font-weight: 600;
+  flex: none;
 }
 
-.ln-brand-mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: var(--ember-600);
-  color: var(--gray-0);
+.ln-brand svg,
+.ln-footer-about svg {
+  display: block;
 }
 
 .ln-nav {

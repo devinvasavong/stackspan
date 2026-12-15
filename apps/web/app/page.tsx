@@ -2,6 +2,7 @@ import { ArrowRight, Hammer, HeartPulse, ListChecks, PackageSearch } from "lucid
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { Logo } from "@/components/brand/logo";
 import { Faq } from "@/components/landing/faq";
 import { Tabs } from "@/components/landing/tabs";
 import { ActivityCard, ApproveDemo, ClientStage, GateBlockedCard, PolicyCard, ReplanDemo } from "@/components/stage";
@@ -182,19 +183,6 @@ const FOOTER = [
   },
 ];
 
-function Brand() {
-  return (
-    <>
-      <span className="ln-brand-mark" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.75" strokeLinecap="round" strokeLinejoin="round" focusable="false">
-          <path d="M5 19 12 5l7 14M8.5 13h7" />
-        </svg>
-      </span>
-      Stackspan
-    </>
-  );
-}
-
 function Arrow() {
   return <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />;
 }
@@ -208,7 +196,7 @@ export default function LandingPage() {
       <header className="ln-header">
         <div className="ln-header-inner">
           <Link className="ln-brand" href={routes.home}>
-            <Brand />
+            <Logo height={32} />
           </Link>
           <nav className="ln-nav" aria-label="Main">
             <a href="#product">Product</a>
@@ -432,9 +420,7 @@ export default function LandingPage() {
         <div className="ln-wrap">
           <div className="ln-footer-grid">
             <div className="ln-footer-about">
-              <span className="ln-brand">
-                <Brand />
-              </span>
+              <Logo height={32} />
               <p>Built for the AWS Amplify hackathon</p>
             </div>
             {FOOTER.map((column) => (

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isCurrent, navigation, pagelessPaths, segmentLabels } from "@/lib/nav";
 import { routes } from "@/lib/routes";
 import { api, type Session } from "@/lib/api";
+import { Logo } from "../brand/logo";
 import { NavIconFor } from "../icons";
 import { ThemeToggle } from "../theme/theme-controls";
 
@@ -54,12 +55,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <aside className="sidebar" id="sidebar" ref={sidebar} aria-label="Main" inert={compact && !menuOpen}>
         <Link className="brand" href={routes.overview}>
-          <span className="brand-mark" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.75" strokeLinecap="round" strokeLinejoin="round" focusable="false">
-              <path d="M5 19 12 5l7 14M8.5 13h7" />
-            </svg>
-          </span>
-          <span className="brand-name">Stackspan</span>
+          <Logo height={26} />
         </Link>
 
         <nav className="nav" aria-label="Primary">
@@ -133,6 +129,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 function Breadcrumbs({ pathname, repository }: { pathname: string; repository: string | null }) {
   const segments = pathname.split("/").filter(Boolean);
+  // The public demo runs on its own repository, whatever this browser is connected to.
+  const demo = isCurrent(pathname, routes.demo);
+  const workspace = demo ? "Public demo" : (repository ?? "No repository");
   const items = navigation.flatMap((group) => group.items);
   const crumbs = segments
     .map((segment, index) => {
@@ -146,11 +145,11 @@ function Breadcrumbs({ pathname, repository }: { pathname: string; repository: s
     <nav className="breadcrumbs" aria-label="Breadcrumb">
       <ol>
         <li>
-          <Link className="workspace" href={routes.repositories}>
+          <Link className="workspace" href={demo ? routes.demo : routes.repositories}>
             <span className="team-avatar" aria-hidden="true">
-              {(repository ?? "?").slice(0, 1).toUpperCase()}
+              {demo ? "D" : (repository ?? "?").slice(0, 1).toUpperCase()}
             </span>
-            <span className={`workspace-name${repository ? " mono" : " muted"}`}>{repository ?? "No repository"}</span>
+            <span className={`workspace-name${demo ? "" : repository ? " mono" : " muted"}`}>{workspace}</span>
           </Link>
         </li>
         {crumbs.length === 0 ? (

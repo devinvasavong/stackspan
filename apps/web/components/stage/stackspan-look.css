@@ -18,7 +18,6 @@
   --ss-font: var(--font-sans), system-ui, sans-serif;
   --ss-mono: var(--font-mono), ui-monospace, monospace;
   --ss-radius-md: 8px;
-  --sx-brand: #ea580c;
   --sx-ease: cubic-bezier(0.45, 0, 0.1, 1);
   --sx-settle: cubic-bezier(0.25, 0.8, 0.25, 1);
   overflow: hidden;
@@ -42,19 +41,7 @@
   gap: 8px;
   height: 28px;
   margin: 0 0 6px 4px;
-  font-size: 12.5px;
-  font-weight: 600;
   color: var(--ss-text-strong);
-}
-
-.sx-brand-mark {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  background: var(--sx-brand);
-  color: #fff;
 }
 
 .sx-nav {
