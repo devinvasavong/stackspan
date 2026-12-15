@@ -402,6 +402,79 @@ impl GitHubClient {
             .await
     }
 
+    /// An installation token that can only write one repository's checks.
+    /// GitHub refuses it (422) until the app has that permission.
+    pub async fn checks_token(
+        &self,
+        config: &GitHubAppConfig,
+        installation_id: u64,
+        repository_id: u64,
+    ) -> Result<InstallationToken, GitHubError> {
+        let permissions = serde_json::json!({ "checks": "write" });
+        self.repository_token(config, installation_id, repository_id, permissions)
+            .await
+    }
+
+    /// Creates a check run (`name`, `head_sha`, `status`, …) and returns its id.
+    pub async fn create_check_run(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        body: &serde_json::Value,
+    ) -> Result<u64, GitHubError> {
+        #[derive(Deserialize)]
+        struct Created {
+            id: u64,
+        }
+
+        let (owner, name) = split_full_name(full_name)?;
+        let path = format!("repos/{owner}/{name}/check-runs");
+        let response = self
+            .send_check(reqwest::Method::POST, token, path, body)
+            .await?;
+        Ok(response.json::<Created>().await?.id)
+    }
+
+    /// Changes a check run this app created.
+    pub async fn update_check_run(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        id: u64,
+        body: &serde_json::Value,
+    ) -> Result<(), GitHubError> {
+        let (owner, name) = split_full_name(full_name)?;
+        let path = format!("repos/{owner}/{name}/check-runs/{id}");
+        self.send_check(reqwest::Method::PATCH, token, path, body)
+            .await
+            .map(|_| ())
+    }
+
+    async fn send_check(
+        &self,
+        method: reqwest::Method,
+        token: &InstallationToken,
+        path: String,
+        body: &serde_json::Value,
+    ) -> Result<reqwest::Response, GitHubError> {
+        let url = self.api_base.join(&path).expect("valid path");
+        let response = self
+            .http
+            .request(method, url)
+            .bearer_auth(token.0.expose())
+            .json(body)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(GitHubError::Api {
+                status: status.as_u16(),
+                endpoint: path,
+            });
+        }
+        Ok(response)
+    }
+
     /// Starts `workflow` (a file in `.github/workflows`) on `git_ref` with
     /// `inputs`. Returns the new workflow run when GitHub reports it.
     pub async fn dispatch_workflow(

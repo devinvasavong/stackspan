@@ -14,6 +14,7 @@ mod evidence;
 mod limits;
 mod onboarding;
 mod planner;
+mod pr_check;
 mod queue;
 mod release;
 mod routes;

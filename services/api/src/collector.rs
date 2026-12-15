@@ -42,6 +42,19 @@ pub async fn collect(
     run_id: &str,
     installation_id: Option<u64>,
 ) -> Result<Option<StoredRun>, StoreError> {
+    let saved = collect_results(state, repository_id, run_id, installation_id).await?;
+    if let Some(run) = &saved {
+        crate::pr_check::report(state, run).await;
+    }
+    Ok(saved)
+}
+
+async fn collect_results(
+    state: &AppState,
+    repository_id: u64,
+    run_id: &str,
+    installation_id: Option<u64>,
+) -> Result<Option<StoredRun>, StoreError> {
     let Some(run) = state.store.run(repository_id, run_id).await? else {
         return Ok(None);
     };
