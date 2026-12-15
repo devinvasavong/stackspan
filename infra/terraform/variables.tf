@@ -44,7 +44,7 @@ variable "bedrock_model_id" {
 }
 
 variable "preview_repository" {
-  description = "GitHub repository (owner/name) whose Stackspan preview workflow may deploy previews, e.g. devinvasavong/stackspan-sandbox. Leave empty to skip the preview role."
+  description = "GitHub repository (owner/name) whose Stackspan preview workflow may deploy previews, e.g. devinvasavong/stackspan-demo. Leave empty to skip the preview role."
   type        = string
   default     = ""
 

@@ -351,12 +351,15 @@ a.list-title:hover { text-decoration: underline; text-underline-offset: 3px; }
   gap: 1px;
   background-color: var(--color-border);
 }
-.kpi { display: grid; gap: var(--space-1); padding: var(--space-4) var(--space-4) 0; background: var(--color-bg-surface); }
+.kpi { position: relative; display: grid; gap: var(--space-1); padding: var(--space-3) var(--space-4); background: var(--color-bg-surface); }
+.kpi:has(.kpi-link:hover) { background: var(--color-bg-hover); }
 .kpi dt { color: var(--color-text-muted); }
+/* The whole tile is the link's hit area. */
+.kpi-link { color: inherit; text-decoration: none; }
+.kpi-link::after { content: ""; position: absolute; inset: 0; }
+.kpi-link:focus-visible { outline: none; }
+.kpi:has(.kpi-link:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: -2px; }
 .kpi dd { font-size: var(--text-xl); line-height: var(--leading-xl); font-weight: 600; font-variant-numeric: tabular-nums; }
-.sparkline { display: block; inline-size: 100%; block-size: 32px; margin-block-start: var(--space-2); }
-.sparkline-line { fill: none; stroke: var(--color-chart-line); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-.sparkline-area { fill: var(--color-chart-fill); }
 
 /* ------------------------------ Tables ----------------------------- */
 
@@ -377,6 +380,8 @@ a.list-title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .table td { padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--color-border); vertical-align: middle; }
 .table tbody tr:last-child td { border-block-end: 0; }
 .table tbody tr:hover { background: var(--color-bg-subtle); }
+/* Sentence-length cells keep a readable width; the table scrolls instead. */
+.cell-prose { min-inline-size: 240px; }
 .cell-sub { margin-block-start: 2px; color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); white-space: nowrap; }
 .row-link { font-weight: 500; white-space: nowrap; }
 .row-link:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -432,51 +437,12 @@ a.list-title:hover { text-decoration: underline; text-underline-offset: 3px; }
   .disclosure .status-icon { margin-inline-start: auto; }
 }
 
-/* ------------------------------ Graph ------------------------------ */
-
-.graph-scroll { overflow-x: auto; padding: var(--space-4); }
-.graph { position: relative; margin-inline: auto; }
-.graph-edges { position: absolute; inset: 0; overflow: visible; }
-.edge { fill: none; stroke: var(--color-border-strong); stroke-width: 1.5; }
-.edge-done { stroke: var(--color-text-muted); }
-.graph-nodes { position: absolute; inset: 0; }
-.node {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding-inline: var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
-}
-.node-agent { border: 1.5px dashed var(--color-accent); }
-.node-copy { display: grid; min-inline-size: 0; }
-.node-label { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.node-meta { overflow: hidden; color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); text-overflow: ellipsis; white-space: nowrap; }
-.node-agent .node-meta { color: var(--color-accent-text); }
-.node-queued .node-label, .node-skipped .node-label, .node-pending .node-label { color: var(--color-text-secondary); }
-
 /* ------------------------------- Log ------------------------------- */
 
 .log { overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-surface); }
 .log-toolbar { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-block-end: 1px solid var(--color-border); color: var(--color-text-muted); }
-.log-scroll { overflow-x: auto; }
-.log-table { inline-size: 100%; font-family: var(--font-code); font-size: 13px; line-height: 22px; }
-.log-table td { padding: 0 var(--space-3) 0 0; vertical-align: top; white-space: nowrap; }
-.log-table td:first-child { padding-inline-start: var(--space-3); }
-.log-table tbody tr:first-child td { padding-block-start: var(--space-1); }
-.log-table tbody tr:last-child td { padding-block-end: var(--space-1); }
-.log-time, .log-source { color: var(--color-text-muted); }
-.log-level { inline-size: 64px; font-weight: 500; }
+.log-time { color: var(--color-text-muted); }
 .log-message { inline-size: 100%; }
-.log-plan { background: var(--color-bg-subtle); }
-.log-plan .log-level { color: var(--color-accent-text); }
-.log-plan .log-message { color: var(--color-text); font-weight: 500; }
-.log-warn { background: var(--color-progress-bg); }
-.log-warn .log-level, .log-warn .log-message { color: var(--color-progress-text); }
-.log-error { background: var(--color-danger-bg); }
-.log-error .log-level, .log-error .log-message { color: var(--color-danger-text); }
 
 /* ------------------------------ Meter ------------------------------ */
 

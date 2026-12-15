@@ -162,7 +162,7 @@
 .emulator-connection-state { display: flex; align-items: center; gap: var(--space-3); background: var(--color-bg-subtle); }
 .emulator-connection-state > div { display: grid; gap: 2px; }
 .emulator-live-dot { inline-size: 9px; block-size: 9px; flex: none; border-radius: 50%; background: var(--color-success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-success) 14%, transparent); }
-.emulator-overline { color: var(--color-text-muted); font-size: 10px; font-weight: 650; letter-spacing: 0.1em; line-height: 1.4; }
+.emulator-overline { color: var(--color-text-muted); font-size: var(--text-xs); font-weight: 500; line-height: var(--leading-xs); }
 .emulator-connection-state strong, .emulator-stat strong { font-size: var(--text-sm); font-weight: 600; }
 .emulator-stat code { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .emulator-stat + .emulator-stat { border-inline-start: 1px solid var(--color-border); }
@@ -197,8 +197,8 @@
 .emulator-item summary:hover { background: var(--color-bg-subtle); }
 .emulator-item-index { flex: none; color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--text-xs); }
 .emulator-item-preview { overflow: hidden; flex: 1; color: var(--color-text-secondary); font-family: var(--font-mono); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
-.emulator-attribute-count { flex: none; color: var(--color-text-muted); font-size: 11px; }
-.emulator-item pre { overflow: auto; max-block-size: 360px; margin: 0; padding: var(--space-4); border-block-start: 1px solid var(--color-border); background: var(--color-bg-subtle); color: var(--color-text-secondary); font-family: var(--font-mono); font-size: 11px; line-height: 1.65; tab-size: 2; }
+.emulator-attribute-count { flex: none; color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.emulator-item pre { overflow: auto; max-block-size: 360px; margin: 0; padding: var(--space-4); border-block-start: 1px solid var(--color-border); background: var(--color-bg-subtle); color: var(--color-text-secondary); font-family: var(--font-code); font-size: var(--text-xs); line-height: 1.65; tab-size: 2; }
 .emulator-item-search { margin-block-end: var(--space-2); }
 .emulator-safety-note { color: var(--color-text-muted); font-size: var(--text-xs); line-height: 1.6; }
 .emulator-pulse { inline-size: 10px; block-size: 10px; flex: none; border: 2px solid var(--color-border-strong); border-block-start-color: var(--color-action-bg); border-radius: 50%; animation: emulator-spin 800ms linear infinite; }
@@ -454,6 +454,8 @@
 .log-message { display: flex; flex-wrap: wrap; column-gap: var(--space-2); min-inline-size: 0; }
 .log-text, .log-detail { overflow-wrap: anywhere; }
 .log-detail { color: var(--color-text-secondary); }
+.log-run { color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-sm); text-decoration: none; flex-basis: 100%; }
+.log-run:hover { color: var(--color-text); text-decoration: underline; }
 .log-row.tone-danger .log-detail { color: var(--color-danger-text); }
 .log-actor { color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-sm); white-space: nowrap; }
 @media (max-width: 600px) {

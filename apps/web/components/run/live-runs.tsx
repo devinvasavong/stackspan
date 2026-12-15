@@ -199,6 +199,11 @@ export function RecentRuns({ limit = 5 }: { limit?: number }) {
   if (runs.length === 0) {
     return <p className="empty-inline muted">No runs yet. Open or push to a pull request in {state.session.repository}.</p>;
   }
+  return <RunRows runs={runs} />;
+}
+
+/** A compact list of runs: pull request, commit, who started it, and where it stands. */
+export function RunRows({ runs }: { runs: LiveRun[] }) {
   return (
     <ol className="list">
       {runs.map((run) => (

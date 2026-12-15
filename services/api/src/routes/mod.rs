@@ -14,6 +14,8 @@ use axum::{Json, Router};
 use serde_json::json;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use axum::extract::State;
+
 use crate::AppState;
 
 pub fn router(state: AppState) -> Router {
@@ -27,6 +29,8 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/tools", get(tools))
+        .route("/integrations", get(integrations))
         .route("/demo", get(demo::scenarios))
         .route("/demo/runs", post(demo::launch_run))
         .route("/demo/runs/{run_id}", get(demo::show_run))
@@ -88,6 +92,51 @@ pub fn router(state: AppState) -> Router {
 
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok", "service": "stackspan-api" }))
+}
+
+/// `GET /tools`: the fixed execution catalog (PRD §10), the only actions a
+/// plan can contain, with the workflow each dispatches.
+async fn tools() -> Json<serde_json::Value> {
+    use stackspan_core::dispatch::workflow_for;
+    use stackspan_core::plan::TOOLS;
+    let tools: Vec<_> = TOOLS
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "after": t.after,
+                "needs": t.needs,
+                "minutes": t.minutes,
+                "workflow": workflow_for(t.name),
+            })
+        })
+        .collect();
+    Json(json!({ "tools": tools }))
+}
+
+/// `GET /integrations`: what this server is actually set up with. Nothing
+/// secret: whether each service is configured, and how.
+async fn integrations(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let store = match &state.store {
+        crate::store::Store::Memory(_) => "memory",
+        crate::store::Store::DynamoDb(_) => "dynamodb",
+    };
+    let queue = match &state.queue {
+        crate::queue::Queue::InProcess => "in_process",
+        crate::queue::Queue::Sqs { .. } => "sqs",
+    };
+    Json(json!({
+        "github": {
+            "configured": state.github.is_some(),
+            "app_slug": state.github.as_ref().map(|g| g.config.app_slug.clone()),
+            "webhooks": state.webhook_secret.is_some(),
+        },
+        "model": state.planner.as_ref().map(|p| p.model_id.clone()),
+        "store": store,
+        "queue": queue,
+        "demo": state.demo.as_ref().map(|d| d.repository.clone()),
+    }))
 }
 
 async fn not_found() -> Response {
@@ -1156,6 +1205,36 @@ mod tests {
         app.oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_catalog_and_configuration_are_public_and_true() {
+        let json = |response: axum::response::Response| async move {
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        let tools = json(get(app(false), "/tools", None).await).await;
+        let names: Vec<_> = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), stackspan_core::plan::TOOLS.len());
+        let migration = &tools["tools"][names
+            .iter()
+            .position(|n| *n == "data_migration_check")
+            .unwrap()];
+        assert_eq!(migration["workflow"], "stackspan-ci.yml");
+
+        let setup = json(get(app(true), "/integrations", None).await).await;
+        assert_eq!(setup["github"]["configured"], true);
+        assert_eq!(setup["github"]["app_slug"], "stackspan-dev");
+        assert_eq!(setup["store"], "memory");
+        assert_eq!(setup["queue"], "in_process");
+        assert!(setup["model"].is_null() && setup["demo"].is_null());
     }
 
     #[tokio::test]

@@ -556,7 +556,7 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
             <li key={j.node_id}>
               <div className="stopped-check-head">
                 <strong>{toolLabels[j.node_id] ?? j.node_id}</strong>
-                {j.failure ? <Badge variant="outline">{failureLabels[j.failure.class]}</Badge> : null}
+                {j.failure ? <Badge variant="outline">{failureLabels[j.failure.class] ?? "Failed"}</Badge> : null}
                 {retryableByHand(j) ? (
                   <button
                     type="button"
@@ -892,7 +892,7 @@ function PlanView({
                       {job?.error && job.status !== "succeeded" ? <p className="plan-node-error">{job.error}</p> : null}
                       {job?.failure && job.status !== "dispatched" ? (
                         <p className="plan-node-failure">
-                          <Badge variant="outline">{failureLabels[job.failure.class]}</Badge> {failureAdvice(job)}
+                          <Badge variant="outline">{failureLabels[job.failure.class] ?? "Failed"}</Badge> {failureAdvice(job)}
                         </p>
                       ) : null}
                       {job?.evidence ? <EvidenceLine job={job} /> : null}

@@ -62,7 +62,7 @@ function describe(
       return {
         text: <>{tool(e.node)} {verb}{e.attempt > 1 ? ` (attempt ${e.attempt})` : ""} {run(e.workflow_run_id)}</>,
         tone: passed ? "success" : "danger",
-        detail: e.class ? `${failureLabels[e.class]}${e.step ? `: “${e.step}”` : ""}` : undefined,
+        detail: e.class ? `${failureLabels[e.class] ?? "Failed"}${e.step ? `: “${e.step}”` : ""}` : undefined,
       };
     }
     case "retry_requested":
@@ -120,18 +120,42 @@ function Glyph({ tone }: { tone: Tone }) {
   return <span className="log-dot" />;
 }
 
+/** One row of an activity log: an event, and the run it belongs to when the log spans runs. */
+export type LogEntry = { e: RunEvent; repository: string; run?: { id: string; label: string } };
+
 /**
  * The run's audit history (FR-15), read like a deployment log in Vercel or
  * GitLab's system notes: one dense row per event, oldest first, with the time
  * in a fixed column. Filters and search narrow it; problems are tinted.
  */
 export function RunActivity({ run }: { run: LiveRun }) {
+  const entries = useMemo(() => (run.events ?? []).map((e) => ({ e, repository: run.repository })), [run.events, run.repository]);
+  return <ActivityLog entries={entries} empty="Nothing recorded yet. Runs started before the audit history existed have none." />;
+}
+
+/** The log itself, for one run or, with `run` on each entry, for many (the audit log). */
+export function ActivityLog({
+  entries,
+  title = "Activity",
+  empty,
+}: {
+  entries: LogEntry[];
+  title?: string;
+  empty: React.ReactNode;
+}) {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const { href } = useRunMode();
   const rows = useMemo(
-    () => (run.events ?? []).map((e, i) => ({ e, i, ...describe(e, run.repository, href), search: searchText(e) })),
-    [run.events, run.repository, href],
+    () =>
+      entries.map(({ e, repository, run }, i) => ({
+        e,
+        i,
+        run,
+        ...describe(e, repository, href),
+        search: `${searchText(e)} ${run?.label.toLowerCase() ?? ""} ${run?.id ?? ""}`,
+      })),
+    [entries, href],
   );
   const matches = (f: Filter) => (r: (typeof rows)[number]) =>
     f === "all" ||
@@ -141,26 +165,27 @@ export function RunActivity({ run }: { run: LiveRun }) {
   const counts = Object.fromEntries((Object.keys(filterLabels) as Filter[]).map((f) => [f, rows.filter(matches(f)).length])) as Record<Filter, number>;
   const needle = query.trim().toLowerCase();
   const shown = rows.filter(matches(filter)).filter((r) => !needle || r.search.includes(needle));
+  const titleId = `${title.toLowerCase().replace(/\W+/g, "-")}-title`;
 
   if (rows.length === 0) {
     return (
-      <section className="card" aria-labelledby="run-activity-title">
+      <section className="card" aria-labelledby={titleId}>
         <header className="card-header">
-          <h2 className="card-title" id="run-activity-title">
-            Activity
+          <h2 className="card-title" id={titleId}>
+            {title}
           </h2>
         </header>
-        <p className="log-empty muted">Nothing recorded yet. Runs started before the audit history existed have none.</p>
+        <p className="log-empty muted">{empty}</p>
       </section>
     );
   }
 
   let lastDay = "";
   return (
-    <section className="card log" aria-labelledby="run-activity-title">
+    <section className="card log" aria-labelledby={titleId}>
       <header className="card-header log-toolbar">
-        <h2 className="card-title" id="run-activity-title">
-          Activity
+        <h2 className="card-title" id={titleId}>
+          {title}
         </h2>
         <div className="segmented log-filters" role="group" aria-label="Show">
           {(Object.keys(filterLabels) as Filter[]).map((f) => (
@@ -170,9 +195,9 @@ export function RunActivity({ run }: { run: LiveRun }) {
           ))}
         </div>
         <label className="log-search">
-          <span className="visually-hidden">Find in activity</span>
+          <span className="visually-hidden">Find in {title.toLowerCase()}</span>
           <IconSearch size={14} />
-          <input className="input" type="search" placeholder="Find in activity" value={query} onChange={(ev) => setQuery(ev.target.value)} />
+          <input className="input" type="search" placeholder={`Find in ${title.toLowerCase()}`} value={query} onChange={(ev) => setQuery(ev.target.value)} />
         </label>
       </header>
       <p className="visually-hidden" role="status">
@@ -182,12 +207,12 @@ export function RunActivity({ run }: { run: LiveRun }) {
         <p className="log-empty muted">No events match.</p>
       ) : (
         <ol className="log-rows">
-          {shown.map(({ e, i, text, tone, detail }) => {
+          {shown.map(({ e, i, run, text, tone, detail }) => {
             const today = day(e.at);
             const separator = today !== lastDay ? today : null;
             lastDay = today;
             return (
-              <Fragment key={`${e.at}-${i}`}>
+              <Fragment key={`${run?.id ?? ""}-${e.at}-${i}`}>
                 {separator ? (
                   <li className="log-day" aria-hidden="true">
                     {separator}
@@ -203,6 +228,11 @@ export function RunActivity({ run }: { run: LiveRun }) {
                   <div className="log-message">
                     <span className="log-text">{text}</span>
                     {detail ? <span className="log-detail">{detail}</span> : null}
+                    {run ? (
+                      <Link className="log-run" href={href(run.id)}>
+                        {run.label}
+                      </Link>
+                    ) : null}
                   </div>
                   <span className="log-actor">{e.actor ?? "Stackspan"}</span>
                 </li>

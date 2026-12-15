@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { isCurrent, navigation, segmentLabels } from "@/lib/nav";
+import { isCurrent, navigation, pagelessPaths, segmentLabels } from "@/lib/nav";
 import { routes } from "@/lib/routes";
-import { workspace } from "@/lib/sample-data";
+import { api, type Session } from "@/lib/api";
 import { NavIconFor } from "../icons";
 import { ThemeToggle } from "../theme/theme-controls";
 
@@ -15,6 +15,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   const [compact, setCompact] = useState(false);
+  // The connected repository and who connected it, or null when none is.
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  useEffect(() => {
+    api.session().then((result) => setSession(result.ok ? result.data : null));
+  }, [pathname]);
 
   // Below the sidebar breakpoint, the sidebar is an overlay menu.
   useEffect(() => {
@@ -79,10 +84,18 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="sidebar-user">
-          <span className="avatar" aria-hidden="true">
-            {workspace.user.initials}
-          </span>
-          <span className="sidebar-user-name">{workspace.user.name}</span>
+          {session ? (
+            <>
+              <span className="avatar" aria-hidden="true">
+                {session.login.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="sidebar-user-name">{session.login}</span>
+            </>
+          ) : session === null ? (
+            <Link className="sidebar-user-name text-link" href={routes.connectRepository}>
+              Connect a repository
+            </Link>
+          ) : null}
         </div>
       </aside>
 
@@ -103,11 +116,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               <path d="M4 7h16M4 12h16M4 17h16" />
             </svg>
           </button>
-          <Breadcrumbs pathname={pathname} />
+          <Breadcrumbs pathname={pathname} repository={session?.repository ?? null} />
           <div className="topbar-end">
-            <span className="badge badge-outline">
-              {pathname === routes.emulator ? "Local emulator · read-only" : "Sample data"}
-            </span>
+            {pathname === routes.emulator ? <span className="badge badge-outline">Local emulator · read-only</span> : null}
             <ThemeToggle />
           </div>
         </header>
@@ -120,25 +131,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-function Breadcrumbs({ pathname }: { pathname: string }) {
+function Breadcrumbs({ pathname, repository }: { pathname: string; repository: string | null }) {
   const segments = pathname.split("/").filter(Boolean);
   const items = navigation.flatMap((group) => group.items);
-  const crumbs = segments.map((segment, index) => {
-    const href = `/${segments.slice(0, index + 1).join("/")}`;
-    const label = items.find((item) => item.href === href)?.label ?? segmentLabels[segment] ?? segment;
-    return { href, label };
-  });
+  const crumbs = segments
+    .map((segment, index) => {
+      const href = `/${segments.slice(0, index + 1).join("/")}`;
+      const label = items.find((item) => item.href === href)?.label ?? segmentLabels[segment] ?? decodeURIComponent(segment);
+      return { href, label };
+    })
+    .filter((crumb) => !pagelessPaths.has(crumb.href));
 
   return (
     <nav className="breadcrumbs" aria-label="Breadcrumb">
       <ol>
         <li>
-          <span className="workspace">
+          <Link className="workspace" href={routes.repositories}>
             <span className="team-avatar" aria-hidden="true">
-              {workspace.name[0]}
+              {(repository ?? "?").slice(0, 1).toUpperCase()}
             </span>
-            <span className="workspace-name">{workspace.name}</span>
-          </span>
+            <span className={`workspace-name${repository ? " mono" : " muted"}`}>{repository ?? "No repository"}</span>
+          </Link>
         </li>
         {crumbs.length === 0 ? (
           <li>
@@ -148,7 +161,7 @@ function Breadcrumbs({ pathname }: { pathname: string }) {
           crumbs.map((crumb, index) => (
             <li key={crumb.href}>
               {index === crumbs.length - 1 ? (
-                <span aria-current="page" className={crumb.label.startsWith("run_") ? "mono" : undefined}>
+                <span aria-current="page" className={/^\d{13}-[0-9a-f]{7}$/.test(crumb.label) ? "mono" : undefined}>
                   {crumb.label}
                 </span>
               ) : (

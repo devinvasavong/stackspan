@@ -21,7 +21,7 @@ const MAX_PATHS: usize = 60;
 
 pub struct Planner {
     client: Client,
-    model_id: String,
+    pub model_id: String,
 }
 
 impl Planner {

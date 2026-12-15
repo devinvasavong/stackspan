@@ -173,20 +173,20 @@ export function EmulatorExplorer() {
             <div className="emulator-connection-state">
               <span className="emulator-live-dot" aria-hidden="true" />
               <div>
-                <span className="emulator-overline">LOCAL ENVIRONMENT</span>
+                <span className="emulator-overline">Local environment</span>
                 <strong>Connected</strong>
               </div>
             </div>
             <div className="emulator-stat">
-              <span className="emulator-overline">ENDPOINT</span>
+              <span className="emulator-overline">Endpoint</span>
               <code>{snapshot.endpoint}</code>
             </div>
             <div className="emulator-stat">
-              <span className="emulator-overline">REGION</span>
+              <span className="emulator-overline">Region</span>
               <strong>{snapshot.region}</strong>
             </div>
             <div className="emulator-stat">
-              <span className="emulator-overline">TABLES</span>
+              <span className="emulator-overline">Tables</span>
               <strong>{snapshot.truncated ? `${snapshot.table_count}+` : snapshot.table_count}</strong>
             </div>
           </section>
@@ -195,7 +195,7 @@ export function EmulatorExplorer() {
             <section className="emulator-panel emulator-table-panel" aria-labelledby="emulator-tables-title">
               <header className="emulator-panel-header">
                 <div>
-                  <span className="emulator-overline">DYNAMODB</span>
+                  <span className="emulator-overline">DynamoDB</span>
                   <h2 id="emulator-tables-title">Tables</h2>
                 </div>
                 <span className="emulator-count">{snapshot.table_count}</span>

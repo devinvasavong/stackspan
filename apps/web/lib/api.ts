@@ -359,6 +359,18 @@ export type DemoListing = {
   scenarios: { id: string; pull_request: number; running: boolean; latest_run: LiveRun | null }[];
 };
 
+/** `GET /tools`: the fixed execution catalog (PRD §10). */
+export type CatalogTool = { name: string; description: string; after: string[]; needs: string[]; minutes: number; workflow: string | null };
+
+/** `GET /integrations`: what the API server is set up with. */
+export type Integrations = {
+  github: { configured: boolean; app_slug: string | null; webhooks: boolean };
+  model: string | null;
+  store: "memory" | "dynamodb";
+  queue: "in_process" | "sqs";
+  demo: string | null;
+};
+
 /** A saved real run, replayed in the demo when live launches can't run. */
 export type DemoRecording = { scenario: string; recorded_at: number; run: LiveRun };
 
@@ -396,6 +408,8 @@ export const api = {
   runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
   usage: (repositoryId: number) => call<Usage>(`repositories/${repositoryId}/usage`),
   demo: () => call<DemoListing>("demo"),
+  tools: () => call<{ tools: CatalogTool[] }>("tools"),
+  integrations: () => call<Integrations>("integrations"),
   launchDemo: (scenario: string) => call<{ run: LiveRun; progress: string }>("demo/runs", { method: "POST", body: { scenario } }),
   demoRun: (runId: string) => call<{ run: LiveRun }>(`demo/runs/${encodeURIComponent(runId)}`),
   planRun: (repositoryId: number, runId: string) =>
