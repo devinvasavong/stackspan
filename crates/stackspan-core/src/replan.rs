@@ -199,6 +199,7 @@ mod tests {
                 artifacts: Vec::new(),
                 collected_at: 0,
                 dropped_columns: dropped.iter().map(|s| s.to_string()).collect(),
+                deployment_id: None,
             }),
             failure: None,
         }

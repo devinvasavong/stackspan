@@ -260,7 +260,7 @@ async fn start_jobs(state: &AppState, run: &StoredRun, installation_id: u64) -> 
             }
         }
         let started = async {
-            let request = request(&node, &run.id, &run.head_sha, attempt)?;
+            let request = request(&node, &run.id, &run.head_sha, attempt, &jobs)?;
             if request.workflow == "stackspan-preview.yml" {
                 preview.clone()?;
             }

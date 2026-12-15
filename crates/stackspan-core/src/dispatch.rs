@@ -43,12 +43,14 @@ fn is_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Builds the request for `node` of run `run_id` at commit `sha`.
+/// Builds the request for `node` of run `run_id` at commit `sha`. `jobs` are
+/// the run's so far: `preview_health` checks the deployment one of them made.
 pub fn request(
     node: &PlanNode,
     run_id: &str,
     sha: &str,
     attempt: u32,
+    jobs: &[Job],
 ) -> Result<DispatchRequest, String> {
     let workflow =
         workflow_for(&node.id).ok_or_else(|| format!("“{}” has no approved workflow.", node.id))?;
@@ -70,6 +72,14 @@ pub fn request(
     // A fixed fixture, never a model's or a pull request's choice.
     if node.id == "data_migration_check" {
         inputs.insert("fixture", "production_sample".to_string());
+    }
+    if node.id == "preview_health" {
+        let deployment = latest(jobs)
+            .get("deploy_preview")
+            .filter(|j| j.status == JobStatus::Succeeded)
+            .and_then(|j| j.evidence.as_ref()?.deployment_id.clone())
+            .ok_or("The preview deployment didn't report its Amplify job, so its health can't be checked. Start a new run.")?;
+        inputs.insert("deployment_id", deployment);
     }
     Ok(DispatchRequest {
         workflow,
@@ -255,26 +265,43 @@ mod tests {
     fn requests_carry_only_validated_inputs() {
         let plan = plan();
         let build = &plan.nodes[0];
-        let req = request(build, "1797283000000-3f9c2a1", SHA, 1).unwrap();
+        let req = request(build, "1797283000000-3f9c2a1", SHA, 1, &[]).unwrap();
         assert_eq!(req.workflow, "stackspan-ci.yml");
         assert_eq!(req.inputs["sha"], SHA);
         assert_eq!(req.inputs["attempt"], "1");
+        assert!(!req.inputs.contains_key("deployment_id"));
         let health = plan
             .nodes
             .iter()
             .find(|n| n.id == "preview_health")
             .unwrap();
-        assert_eq!(
-            request(health, "r1", SHA, 1).unwrap().workflow,
-            "stackspan-preview.yml"
-        );
+        // The health check needs the Amplify job the latest deployment made.
+        let deploy = |attempt, status, id: Option<&str>| -> Job {
+            serde_json::from_value(serde_json::json!({
+                "node_id": "deploy_preview", "attempt": attempt, "workflow": "stackspan-preview.yml",
+                "status": status, "workflow_run_id": 9, "html_url": null, "dispatched_at": 1, "error": null,
+                "evidence": { "conclusion": "success", "workflow_sha": SHA, "run_attempt": 1,
+                              "artifacts": [], "collected_at": 2, "deployment_id": id }
+            }))
+            .unwrap()
+        };
+        let jobs = [
+            deploy(1, "succeeded", Some("6")),
+            deploy(2, "succeeded", Some("7")),
+        ];
+        let req = request(health, "r1", SHA, 1, &jobs).unwrap();
+        assert_eq!(req.workflow, "stackspan-preview.yml");
+        assert_eq!(req.inputs["deployment_id"], "7");
+        assert!(request(health, "r1", SHA, 1, &[]).is_err());
+        assert!(request(health, "r1", SHA, 1, &[deploy(1, "succeeded", None)]).is_err());
+        assert!(request(health, "r1", SHA, 1, &[deploy(1, "failed", Some("7"))]).is_err());
 
-        assert!(request(build, "r1", "abc", 1).is_err());
-        assert!(request(build, "r1", &SHA.to_uppercase(), 1).is_err());
-        assert!(request(build, "r1; rm -rf /", SHA, 1).is_err());
-        assert!(request(build, "r1", SHA, 0).is_err());
+        assert!(request(build, "r1", "abc", 1, &[]).is_err());
+        assert!(request(build, "r1", &SHA.to_uppercase(), 1, &[]).is_err());
+        assert!(request(build, "r1; rm -rf /", SHA, 1, &[]).is_err());
+        assert!(request(build, "r1", SHA, 0, &[]).is_err());
         let mut rogue = build.clone();
         rogue.id = "shell".into();
-        assert!(request(&rogue, "r1", SHA, 1).is_err());
+        assert!(request(&rogue, "r1", SHA, 1, &[]).is_err());
     }
 }

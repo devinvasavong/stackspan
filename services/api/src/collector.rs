@@ -13,7 +13,7 @@ use stackspan_core::release_policy::PolicyDocument;
 use stackspan_core::replan::{Adaptation, adapt};
 use stackspan_core::results::{
     ArtifactRef, Evidence, ObservedRun, Outcome, Progress, evidence_artifact, judge, progress,
-    reported_dropped_columns,
+    reported_deployment_id, reported_dropped_columns,
 };
 use stackspan_github::GitHubError;
 
@@ -311,6 +311,25 @@ async fn read_results(
                 evidence.dropped_columns =
                     reported_columns(github, &token, run, &job, &evidence).await;
             }
+            // The health check can't start without it, so a failed read leaves
+            // the job to be collected again.
+            if status == JobStatus::Succeeded && job.node_id == "deploy_preview" {
+                match evidence_summary(github, &token, run, &job, &evidence).await {
+                    Ok(summary) => {
+                        evidence.deployment_id =
+                            summary.as_deref().and_then(reported_deployment_id);
+                    }
+                    // Missing or oversized: reading it again won't help.
+                    Err(GitHubError::Api {
+                        status: 404 | 410 | 413,
+                        ..
+                    }) => {}
+                    Err(err) => {
+                        problem = Some(explain(&err));
+                        continue;
+                    }
+                }
+            }
             let failure = match class {
                 None => None,
                 Some(class) => {
@@ -364,15 +383,32 @@ async fn reported_columns(
     job: &stackspan_core::dispatch::Job,
     evidence: &Evidence,
 ) -> Vec<String> {
+    match evidence_summary(github, token, run, job, evidence).await {
+        Ok(summary) => summary.map_or_else(Vec::new, |s| reported_dropped_columns(&s)),
+        Err(err) => {
+            eprintln!("collect: couldn't read the migration report: {err}");
+            Vec::new()
+        }
+    }
+}
+
+/// The evidence file a job uploaded; `None` when it uploaded none.
+async fn evidence_summary(
+    github: &crate::GitHub,
+    token: &stackspan_github::InstallationToken,
+    run: &StoredRun,
+    job: &stackspan_core::dispatch::Job,
+    evidence: &Evidence,
+) -> Result<Option<Vec<u8>>, GitHubError> {
     let name = evidence_artifact(&job.node_id, job.attempt);
     let Some(artifact) = evidence
         .artifacts
         .iter()
         .find(|a| a.name == name && !a.expired)
     else {
-        return Vec::new();
+        return Ok(None);
     };
-    match github
+    github
         .client
         .artifact_file(
             token,
@@ -382,13 +418,7 @@ async fn reported_columns(
             64 * 1024,
         )
         .await
-    {
-        Ok(summary) => reported_dropped_columns(&summary),
-        Err(err) => {
-            eprintln!("collect: couldn't read {name}: {err}");
-            Vec::new()
-        }
-    }
+        .map(Some)
 }
 
 fn explain(err: &GitHubError) -> String {
