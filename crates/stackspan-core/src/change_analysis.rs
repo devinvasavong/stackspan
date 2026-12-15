@@ -58,6 +58,23 @@ pub struct ChangeAnalysis {
     pub conditions: Vec<ConditionEvidence>,
     /// Things the analysis could not settle; each one needs a person's eye.
     pub uncertainty: Vec<String>,
+    /// What the push that started this run changed, for reading only. The
+    /// policy always matches the whole pull request (`files`): a push can
+    /// undo an earlier one, and a release ships the pull request, not a push.
+    #[serde(default)]
+    pub push: Option<PushChanges>,
+}
+
+/// The files one push changed: `before_sha` → the run's commit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushChanges {
+    pub before_sha: String,
+    /// Files GitHub reported in total (may exceed `files.len()`).
+    pub total_files: u64,
+    pub files: Vec<ChangedFile>,
+    /// The push rewrote history (a force push), so the comparison runs from
+    /// the commits' common ancestor rather than from `before_sha` itself.
+    pub rewrote_history: bool,
 }
 
 const DEPENDENCY_MANIFESTS: &[&str] = &[
@@ -249,6 +266,7 @@ pub fn analyze(files: &[ChangedFile], total_files: u64) -> ChangeAnalysis {
         files: classified,
         conditions,
         uncertainty,
+        push: None,
     }
 }
 

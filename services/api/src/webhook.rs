@@ -44,6 +44,9 @@ pub struct PullRequestEvent {
     /// Workflows are dispatched on this branch: the trusted revision.
     #[serde(default)]
     pub default_branch: String,
+    /// For a push (`synchronize`), the head commit before it.
+    #[serde(default)]
+    pub before_sha: Option<String>,
 }
 
 /// What a `pull_request` delivery means for Stackspan.
@@ -61,6 +64,9 @@ const RUN_ACTIONS: [&str; 4] = ["opened", "synchronize", "reopened", "ready_for_
 #[derive(Deserialize)]
 struct Payload {
     action: String,
+    /// Only on `synchronize`: the head before the push.
+    #[serde(default)]
+    before: Option<String>,
     pull_request: PullRequest,
     repository: Repository,
     sender: Login,
@@ -105,6 +111,15 @@ pub fn parse_pull_request(body: &[u8]) -> Option<PullRequestDelivery> {
     if !RUN_ACTIONS.contains(&payload.action.as_str()) {
         return Some(PullRequestDelivery::Ignored(payload.action));
     }
+    let before_sha = payload
+        .before
+        .filter(|before| {
+            payload.action == "synchronize"
+                && before.len() == 40
+                && before.bytes().all(|b| b.is_ascii_hexdigit())
+                && before.bytes().any(|b| b != b'0')
+        })
+        .map(|before| before.to_ascii_lowercase());
     Some(PullRequestDelivery::Run(Box::new(PullRequestEvent {
         repository_id: payload.repository.id,
         repository: payload.repository.full_name,
@@ -116,6 +131,7 @@ pub fn parse_pull_request(body: &[u8]) -> Option<PullRequestDelivery> {
         head_ref: payload.pull_request.head.branch,
         sender: payload.sender.login,
         installation_id: payload.installation.map_or(0, |i| i.id),
+        before_sha,
     })))
 }
 
@@ -175,9 +191,11 @@ pub(crate) mod tests {
         )
     }
 
+    /// A push (`synchronize`) always comes from `aaaa…`.
     pub fn payload(action: &str, number: u64, sha: &str) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
             "action": action,
+            "before": "a".repeat(40),
             "pull_request": { "number": number, "title": "Add search", "head": { "sha": sha, "ref": "feature/search" } },
             "repository": { "id": 7, "full_name": "octo/app", "default_branch": "main" },
             "sender": { "login": "octo" },
@@ -216,11 +234,31 @@ pub(crate) mod tests {
             (7, 4, SHA)
         );
         assert_eq!(event.head_ref, "feature/search");
+        assert_eq!(event.before_sha, Some("a".repeat(40)));
         assert_eq!(
             parse_pull_request(&payload("labeled", 4, SHA)),
             Some(PullRequestDelivery::Ignored("labeled".into()))
         );
         assert_eq!(parse_pull_request(&payload("opened", 4, "abc123")), None);
         assert_eq!(parse_pull_request(b"{\"zen\":\"hi\"}"), None);
+    }
+
+    #[test]
+    fn only_a_push_has_a_before_commit() {
+        let Some(PullRequestDelivery::Run(opened)) = parse_pull_request(&payload("opened", 4, SHA))
+        else {
+            panic!("opened starts a run");
+        };
+        assert_eq!(opened.before_sha, None);
+        // A branch's first push reports zeros: there's no commit before it.
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&payload("synchronize", 4, SHA)).unwrap();
+        body["before"] = "0".repeat(40).into();
+        let Some(PullRequestDelivery::Run(first)) =
+            parse_pull_request(&serde_json::to_vec(&body).unwrap())
+        else {
+            panic!("synchronize starts a run");
+        };
+        assert_eq!(first.before_sha, None);
     }
 }

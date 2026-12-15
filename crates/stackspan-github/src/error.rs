@@ -17,6 +17,9 @@ pub enum GitHubError {
     #[error("repository name {0:?} is not in owner/name form")]
     InvalidRepositoryName(String),
 
+    #[error("{0:?} is not a full commit SHA")]
+    InvalidCommit(String),
+
     /// GitHub returns OAuth errors with a 200 status and an `error` field.
     #[error("GitHub rejected the authorization code ({0})")]
     OAuth(String),

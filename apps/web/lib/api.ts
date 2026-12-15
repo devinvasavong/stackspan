@@ -208,6 +208,13 @@ export type ChangeAnalysis = {
   }[];
   conditions: { condition: string; reason: string; files: string[] }[];
   uncertainty: string[];
+  /** What the push that started the run changed. Shown only; the policy matches `files`. */
+  push?: {
+    before_sha: string;
+    total_files: number;
+    files: { path: string; status: string; additions: number; deletions: number; previous_path: string | null }[];
+    rewrote_history: boolean;
+  } | null;
 };
 
 /** A response the caller has to handle: the status and the parsed JSON body. */

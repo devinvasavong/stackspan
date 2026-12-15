@@ -269,6 +269,40 @@ impl GitHubClient {
         })
     }
 
+    /// The files changed from `base` to `head` (`GET …/compare/{base}...{head}`),
+    /// at most `limit` (GitHub sends up to 300). Both must be full commit SHAs.
+    pub async fn compare_files(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        base: &str,
+        head: &str,
+        limit: usize,
+    ) -> Result<ComparedFiles, GitHubError> {
+        #[derive(Deserialize)]
+        struct Comparison {
+            status: String,
+            #[serde(default)]
+            files: Vec<PullRequestFile>,
+        }
+        let (owner, name) = split_full_name(full_name)?;
+        for sha in [base, head] {
+            if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(GitHubError::InvalidCommit(sha.to_owned()));
+            }
+        }
+        let path = format!("repos/{owner}/{name}/compare/{base}...{head}");
+        // per_page pages the commit list; the files come with the first page.
+        let Comparison { status, mut files } = self.get(&token.0, &path, 1, 1).await?;
+        let total_files = files.len() as u64;
+        files.truncate(limit);
+        Ok(ComparedFiles {
+            diverged: status == "diverged" || status == "behind",
+            total_files,
+            files,
+        })
+    }
+
     /// An installation token that can only run one repository's workflows.
     /// GitHub refuses it (422) until the app has Actions: Read and write.
     pub async fn actions_token(
@@ -717,6 +751,17 @@ pub struct PullRequestFiles {
     /// The pull request's head commit when the list was read.
     pub head_sha: String,
     pub changed_files: u64,
+    pub files: Vec<PullRequestFile>,
+}
+
+/// The files between two commits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComparedFiles {
+    /// `head` doesn't descend from `base` (history was rewritten), so GitHub
+    /// compared from their common ancestor.
+    pub diverged: bool,
+    /// Files GitHub reported, at most 300 (it lists no more).
+    pub total_files: u64,
     pub files: Vec<PullRequestFile>,
 }
 

@@ -273,6 +273,8 @@
 .analysis-evidence { display: grid; gap: var(--space-1); margin: var(--space-2) 0 0; padding-inline-start: var(--space-4); }
 .analysis-evidence a { overflow-wrap: anywhere; font-size: 0.9em; }
 .analysis-path { overflow-wrap: anywhere; font-size: 0.9em; }
+/* A sentence under a path: prose, not code, and free to wrap. */
+.analysis-path-note { font-family: var(--font-body); white-space: normal; }
 
 /* Plan / execution graph */
 .plan { display: grid; gap: var(--space-4); }

@@ -70,6 +70,11 @@ variable "preview_branch" {
   description = "Amplify branch the previews deploy to (Stackspan's preview target branch)."
   type        = string
   default     = "stackspan-preview"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$", var.preview_branch)) && !strcontains(var.preview_branch, "..")
+    error_message = "preview_branch must be a branch name: letters, digits, '.', '_', '/' and '-', for example \"stackspan-preview\"."
+  }
 }
 
 variable "create_github_oidc_provider" {

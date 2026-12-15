@@ -255,6 +255,9 @@ pub struct StoredRun {
     pub number: u64,
     pub title: String,
     pub head_sha: String,
+    /// The head before the push that started this run (`synchronize` only).
+    #[serde(default)]
+    pub before_sha: Option<String>,
     pub head_ref: String,
     pub sender: String,
     /// The pull request action that started it, such as `opened`.
@@ -317,6 +320,7 @@ impl StoredRun {
             number: event.number,
             title: event.title.clone(),
             head_sha: event.head_sha.clone(),
+            before_sha: event.before_sha.clone(),
             head_ref: event.head_ref.clone(),
             sender: event.sender.clone(),
             trigger: event.action.clone(),
@@ -1452,6 +1456,7 @@ mod tests {
             sender: "octo".into(),
             installation_id: 1,
             default_branch: "main".into(),
+            before_sha: None,
         };
         let first_head = store
             .record_pull_request(event(&"a".repeat(40)))

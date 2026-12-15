@@ -144,7 +144,9 @@ export function LiveRunDetail({ runId }: { runId: string }) {
 
       {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} revisions={run.revisions ?? []} />}
 
-      {run.analysis && <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} />}
+      {run.analysis && (
+        <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} baseRef={run.base_ref} />
+      )}
     </>
   );
 }
@@ -442,10 +444,24 @@ const jobStates: Record<Job["status"], { label: string; tone: Tone }> = {
 };
 
 
-function AnalysisView({ analysis, repository, sha }: { analysis: ChangeAnalysis; repository: string; sha: string }) {
+function AnalysisView({
+  analysis,
+  repository,
+  sha,
+  baseRef,
+}: {
+  analysis: ChangeAnalysis;
+  repository: string;
+  sha: string;
+  baseRef: string;
+}) {
   const fileUrl = (path: string) => `https://github.com/${repository}/blob/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`;
   const read = analysis.files.length;
   const conditions = analysis.conditions.length;
+  const push = analysis.push ?? null;
+  // Only a complete list can say a file has no net change.
+  const inPullRequest = read >= analysis.total_files ? new Set(analysis.files.map((f) => f.path)) : null;
+  const statusLabel = (status: string) => status[0].toUpperCase() + status.slice(1);
 
   return (
     <section className="card" aria-labelledby="run-changes-title">
@@ -497,8 +513,61 @@ function AnalysisView({ analysis, repository, sha }: { analysis: ChangeAnalysis;
           </div>
         </Disclosure>
 
+        {push && (
+          <Disclosure
+            title="Changed in this push"
+            meta={
+              <>
+                <span className="mono">{push.before_sha.slice(0, 7)}</span> → <span className="mono">{sha.slice(0, 7)}</span> ·{" "}
+                {push.total_files} {push.total_files === 1 ? "file" : "files"}
+              </>
+            }
+          >
+            <p className="muted analysis-totals">
+              {push.rewrote_history
+                ? "This push rewrote history, so this compares from where the old and new commits last shared history. "
+                : null}
+              For reading only. The policy matches the whole pull request, so a change a later push undoes stops counting.
+            </p>
+            {push.files.length === 0 ? (
+              <p className="muted">This push changed no files.</p>
+            ) : (
+              <div className="table-scroll" role="region" aria-label="Changed in this push" tabIndex={0}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th scope="col">File</th>
+                      <th scope="col">Change</th>
+                      <th scope="col" className="num">
+                        Lines
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {push.files.map((f) => (
+                      <tr key={f.path}>
+                        <td className="mono analysis-path">
+                          {f.path}
+                          {f.previous_path ? <div className="cell-sub">from {f.previous_path}</div> : null}
+                          {inPullRequest && !inPullRequest.has(f.path) ? (
+                            <div className="cell-sub analysis-path-note">Same as {baseRef || "the base branch"}: no change in the pull request overall</div>
+                          ) : null}
+                        </td>
+                        <td className="nowrap">{statusLabel(f.status)}</td>
+                        <td className="num nowrap">
+                          <span className="diff-add">+{f.additions}</span> <span className="diff-del">−{f.deletions}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Disclosure>
+        )}
+
         <Disclosure
-          title="Changed files"
+          title="Changed in the pull request"
           meta={
             <>
               {analysis.total_files} {analysis.total_files === 1 ? "file" : "files"} · <span className="diff-add">+{analysis.additions}</span>{" "}
@@ -506,12 +575,12 @@ function AnalysisView({ analysis, repository, sha }: { analysis: ChangeAnalysis;
             </>
           }
         >
-          {read < analysis.total_files ? (
-            <p className="muted analysis-totals">
-              Showing the {read} files GitHub returned of {analysis.total_files}.
-            </p>
-          ) : null}
-          <div className="table-scroll" role="region" aria-label="Changed files" tabIndex={0}>
+          <p className="muted analysis-totals">
+            Every commit on the pull request together, compared with {baseRef || "the base branch"}, as in GitHub&apos;s Files changed tab. The
+            policy matches these files.
+            {read < analysis.total_files ? ` Showing the ${read} files GitHub returned of ${analysis.total_files}.` : null}
+          </p>
+          <div className="table-scroll" role="region" aria-label="Changed in the pull request" tabIndex={0}>
             <table className="table">
               <thead>
                 <tr>
@@ -531,7 +600,7 @@ function AnalysisView({ analysis, repository, sha }: { analysis: ChangeAnalysis;
                       {f.previous_path ? <div className="cell-sub">from {f.previous_path}</div> : null}
                     </td>
                     <td className="nowrap">{kindLabels[f.kind]}</td>
-                    <td className="nowrap">{f.status[0].toUpperCase() + f.status.slice(1)}</td>
+                    <td className="nowrap">{statusLabel(f.status)}</td>
                     <td className="num nowrap">
                       <span className="diff-add">+{f.additions}</span> <span className="diff-del">−{f.deletions}</span>
                     </td>

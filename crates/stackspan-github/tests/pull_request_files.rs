@@ -226,3 +226,42 @@ async fn reads_one_capped_file_from_an_artifact() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn compares_two_commits_and_flags_rewritten_history() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/42/access_tokens"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+        .mount(&server)
+        .await;
+    let (base, head) = ("a".repeat(40), "b".repeat(40));
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/octo/app/compare/{base}...{head}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "status": "diverged", "files": files(0..3) })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let github = client(&server);
+    let token = github.pull_request_token(&config(), 42, 7).await.unwrap();
+    let compared = github
+        .compare_files(&token, "octo/app", &base, &head, 2)
+        .await
+        .unwrap();
+    assert!(compared.diverged);
+    assert_eq!(compared.total_files, 3);
+    assert_eq!(compared.files.len(), 2);
+    assert_eq!(compared.files[0].filename, "src/f0.ts");
+
+    // Anything but full SHAs never reaches GitHub.
+    assert!(
+        github
+            .compare_files(&token, "octo/app", "main", &head, 2)
+            .await
+            .is_err()
+    );
+}

@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
-use stackspan_core::change_analysis::{ChangeAnalysis, ChangedFile, MAX_FILES, analyze};
-use stackspan_github::GitHubError;
+use stackspan_core::change_analysis::{
+    ChangeAnalysis, ChangedFile, MAX_FILES, PushChanges, analyze,
+};
+use stackspan_github::{GitHubError, PullRequestFile};
 
 use crate::GitHub;
 use crate::store::StoredRun;
@@ -31,19 +33,38 @@ pub async fn analyze_run(
             .client
             .pull_request_token(&github.config, installation_id, run.repository_id)
             .await?;
-        github
-            .client
-            .pull_request_files(&token, &run.repository, run.number, MAX_FILES)
-            .await
+        // What this push changed is extra reading: if GitHub can't say, the
+        // run is analyzed without it.
+        let push = async {
+            let before = run.before_sha.as_deref()?;
+            github
+                .client
+                .compare_files(&token, &run.repository, before, &run.head_sha, MAX_FILES)
+                .await
+                .inspect_err(|err| eprintln!("push comparison: {err}"))
+                .ok()
+                .map(|compared| PushChanges {
+                    before_sha: before.to_owned(),
+                    total_files: compared.total_files,
+                    files: compared.files.into_iter().map(changed_file).collect(),
+                    rewrote_history: compared.diverged,
+                })
+        };
+        let files =
+            github
+                .client
+                .pull_request_files(&token, &run.repository, run.number, MAX_FILES);
+        let (files, push) = tokio::join!(files, push);
+        files.map(|listing| (listing, push))
     };
-    let listing = match tokio::time::timeout(TIME_LIMIT, read).await {
+    let (listing, push) = match tokio::time::timeout(TIME_LIMIT, read).await {
         Err(_) => {
             return Err(
                 "GitHub took too long to list the changed files. Analyze again in a moment.".into(),
             );
         }
         Ok(Err(err)) => return Err(explain(&err)),
-        Ok(Ok(listing)) => listing,
+        Ok(Ok(read)) => read,
     };
     // The list describes the pull request as it is now. If it moved on, it
     // isn't evidence about this run's commit; the newer commit has its own run.
@@ -53,18 +74,20 @@ pub async fn analyze_run(
             &listing.head_sha[..listing.head_sha.len().min(7)]
         ));
     }
-    let files: Vec<ChangedFile> = listing
-        .files
-        .into_iter()
-        .map(|f| ChangedFile {
-            path: f.filename,
-            status: f.status,
-            additions: f.additions,
-            deletions: f.deletions,
-            previous_path: f.previous_filename,
-        })
-        .collect();
-    Ok(analyze(&files, listing.changed_files))
+    let files: Vec<ChangedFile> = listing.files.into_iter().map(changed_file).collect();
+    let mut analysis = analyze(&files, listing.changed_files);
+    analysis.push = push;
+    Ok(analysis)
+}
+
+fn changed_file(f: PullRequestFile) -> ChangedFile {
+    ChangedFile {
+        path: f.filename,
+        status: f.status,
+        additions: f.additions,
+        deletions: f.deletions,
+        previous_path: f.previous_filename,
+    }
 }
 
 fn explain(err: &GitHubError) -> String {

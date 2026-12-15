@@ -158,6 +158,7 @@ mod tests {
                 sender: "octo".into(),
                 installation_id: 42,
                 default_branch: "main".into(),
+                before_sha: None,
             })
             .await
             .unwrap();
@@ -719,6 +720,20 @@ mod tests {
             ])))
             .mount(&github)
             .await;
+        // The push from A to B touched a file the pull request no longer
+        // changes overall (it put it back), and the migration.
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/octo/app/compare/{}...{}", "a".repeat(40), "b".repeat(40))))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "ahead",
+                "files": [
+                    { "filename": "app/page.tsx", "status": "modified", "additions": 1, "deletions": 1 },
+                    { "filename": "db/migrations/0002_orders.sql", "status": "modified", "additions": 2, "deletions": 0 }
+                ]
+            })))
+            .expect(1)
+            .mount(&github)
+            .await;
         let session = install(&app).await;
         let deliver =
             |id: &'static str, event: &'static str, body: Vec<u8>, signature: Option<String>| {
@@ -814,6 +829,15 @@ mod tests {
             ),
             (Some(2), Some(15))
         );
+        // What the push changed is listed apart; the policy still matched
+        // the whole pull request.
+        let push = &analysis["push"];
+        assert_eq!(push["before_sha"], A);
+        assert_eq!(push["total_files"], 2);
+        assert_eq!(push["rewrote_history"], false);
+        assert_eq!(push["files"][0]["path"], "app/page.tsx");
+        // An opened pull request has no push to compare.
+        assert_eq!(runs[1]["analysis"], serde_json::Value::Null);
         // The first run's failure says why, and supersession still won.
         assert!(
             runs[1]["analysis_error"]
