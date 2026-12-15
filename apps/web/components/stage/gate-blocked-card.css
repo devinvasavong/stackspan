@@ -1,0 +1,80 @@
+/* A feature card: the window pinned top-left with a gutter for the gate card,
+   running off the right and bottom. */
+.gb {
+  & .gb-window {
+    position: absolute;
+    top: 24px;
+    left: 112px;
+    width: 520px;
+    height: 360px;
+    border-radius: 10px;
+    box-shadow: var(--ss-shadow-hero);
+  }
+
+  & .gb-main {
+    height: 100%;
+    padding: 14px 16px 0;
+    background: var(--ss-surface);
+  }
+
+  & .gb-title-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--ss-line);
+  }
+
+  & .gb-failed .sx-check-name {
+    font-weight: 500;
+  }
+
+  & .gb-failed .sx-check-meta {
+    color: var(--ss-danger-text);
+  }
+
+  /* The satellite: over the sidebar's filler, clear of the failed check */
+  & .gb-gate {
+    position: absolute;
+    left: 24px;
+    bottom: 24px;
+    display: grid;
+    justify-items: start;
+    gap: 6px;
+    width: 196px;
+    padding: 14px 16px 16px;
+    border-radius: 12px;
+    background: var(--ss-surface);
+    box-shadow: var(--ss-shadow-satellite);
+  }
+
+  & .gb-gate-title {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  & .gb-reason {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--ss-text);
+  }
+
+  & .gb-approve {
+    justify-self: stretch;
+    margin-top: 6px;
+    opacity: 0.5;
+  }
+
+  /* Phone column: no sidebar; the satellite moves to the right, over filler rows */
+  & .ss-stage[data-layout="compact"] .gb-window {
+    left: 24px;
+    width: 400px;
+    height: 420px;
+  }
+
+  & .ss-stage[data-layout="compact"] .gb-gate {
+    left: auto;
+    right: 24px;
+    bottom: 24px;
+  }
+}

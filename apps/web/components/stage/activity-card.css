@@ -1,0 +1,118 @@
+.ac {
+  & .ac-window {
+    position: absolute;
+    top: 24px;
+    left: 112px;
+    width: 520px;
+    height: 360px;
+    border-radius: 10px;
+    box-shadow: var(--ss-shadow-hero);
+  }
+
+  & .ac-main {
+    height: 100%;
+    padding: 14px 16px 0;
+    background: var(--ss-surface);
+  }
+
+  & .ac-title-line {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--ss-line);
+  }
+
+  & .ac-log {
+    margin: 0;
+    padding: 6px 0 0;
+    list-style: none;
+  }
+
+  & .ac-entry {
+    display: grid;
+    grid-template-columns: 34px 8px minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+    height: 32px;
+    margin: 0 -8px;
+    padding: 0 8px;
+    border-radius: 8px;
+  }
+
+  & .ac-entry[data-selected] {
+    background: var(--ss-accent-soft);
+  }
+
+  & .ac-time {
+    font-size: 11px;
+    color: var(--ss-text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  & .ac-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ss-ink-3);
+  }
+
+  & .ac-dot[data-tone="ok"] {
+    background: var(--ss-success);
+  }
+
+  & .ac-dot[data-tone="plan"] {
+    background: var(--ss-accent);
+  }
+
+  & .ac-text {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  & .ac-entry[data-selected] .ac-text {
+    font-weight: 500;
+    color: var(--ss-accent-text);
+  }
+
+  & .ac-reason {
+    position: absolute;
+    left: 24px;
+    bottom: 24px;
+    display: grid;
+    gap: 6px;
+    width: 196px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--ss-surface);
+    box-shadow: var(--ss-shadow-satellite);
+  }
+
+  & .ac-r-title {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  & .ac-r-text {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--ss-text);
+    overflow-wrap: anywhere;
+  }
+
+  /* Phone column: no sidebar; the satellite moves to the right, over filler rows */
+  & .ss-stage[data-layout="compact"] .ac-window {
+    left: 24px;
+    width: 400px;
+    height: 420px;
+  }
+
+  & .ss-stage[data-layout="compact"] .ac-entry {
+    height: 28px;
+  }
+
+  & .ss-stage[data-layout="compact"] .ac-reason {
+    width: 286px;
+    left: auto;
+    right: 24px;
+    bottom: 24px;
+  }
+}

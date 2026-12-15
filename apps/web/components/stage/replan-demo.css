@@ -1,0 +1,154 @@
+/* The run page, pinned top with a gutter on the left for the evidence card;
+   it runs off the right (over the rail's filler) and off the bottom. */
+.rp {
+  & .rp-window {
+    position: absolute;
+    top: 24px;
+    left: 132px;
+    width: 680px;
+    height: 420px;
+    border-radius: 10px;
+    box-shadow: var(--ss-shadow-hero);
+  }
+
+  & .rp-page {
+    display: flex;
+    height: 100%;
+    background: var(--ss-surface);
+  }
+
+  & .rp-main {
+    flex: none;
+    width: 352px;
+    padding: 12px 16px 0;
+  }
+
+  & .rp-head {
+    display: grid;
+    gap: 4px;
+    padding-bottom: 16px;
+  }
+
+  & .rp-title-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  & .rp-plan-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--ss-line);
+  }
+
+  & .rp-plan-label {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  & .rp-added {
+    will-change: transform;
+  }
+
+  & .rp-new {
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--ss-accent-soft);
+    color: var(--ss-accent-text);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  & .rp-rail {
+    display: grid;
+    align-content: start;
+    gap: 18px;
+    width: 100%;
+    margin-top: 18px;
+    padding: 14px 18px;
+    border-left: 1px solid var(--ss-line-faint);
+  }
+
+  & .rp-rail-row {
+    display: grid;
+    gap: 8px;
+  }
+
+  /* The satellite: straddles the window's left edge over the sidebar's
+     filler, a level above the window. It arrives from the side it ends on. */
+  & .rp-evidence {
+    position: absolute;
+    left: 24px;
+    bottom: 24px;
+    display: grid;
+    gap: 6px;
+    width: 220px;
+    padding: 14px 16px 16px;
+    border-radius: 12px;
+    background: var(--ss-surface);
+    box-shadow: var(--ss-shadow-satellite);
+    opacity: 0;
+    transform: translateY(16px);
+    will-change: transform;
+    transition: opacity 0.7s ease, transform 1s var(--sx-ease);
+  }
+
+  & .rp-evidence[data-in] {
+    opacity: 1;
+    transform: translateY(0);
+    transition-timing-function: ease, var(--sx-settle);
+  }
+
+  & .rp-ev-title {
+    margin-top: 4px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  & .rp-ev-value {
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--ss-danger-soft);
+    color: var(--ss-danger-text);
+  }
+
+  /* Phone column: a tighter crop around the revision. No sidebar; the window
+     ends under the new row and the evidence card straddles its bottom edge. */
+  & .ss-stage[data-layout="compact"] .rp-window {
+    left: 24px;
+    width: 400px;
+    height: 290px;
+  }
+
+  & .ss-stage[data-layout="compact"] :is(.rp-early, .rp-sub, .rp-ev-filler) {
+    display: none;
+  }
+
+  & .ss-stage[data-layout="compact"] .sx-check {
+    height: 32px;
+  }
+
+  & .ss-stage[data-layout="compact"] .rp-main {
+    width: 326px;
+    padding: 16px 16px 0;
+  }
+
+  & .ss-stage[data-layout="compact"] .rp-title-line {
+    gap: 8px;
+    white-space: nowrap;
+  }
+
+  & .ss-stage[data-layout="compact"] .rp-title-line .sx-run-title {
+    font-size: 13px;
+  }
+
+  & .ss-stage[data-layout="compact"] .rp-evidence {
+    left: 48px;
+    bottom: 24px;
+    width: 262px;
+  }
+}

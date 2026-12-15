@@ -1,0 +1,132 @@
+/* Stackspan's look on a stageshow stage: the product's own tokens, mapped to
+   the kit's. Every scene puts `sx` on its Stage, so these apply to all of them. */
+.sx .ss-stage {
+  /* Action indigo is the product's interactive color; ember stays on the brand mark */
+  --ss-accent: #4f46e5;
+  --ss-accent-2: #4f46e5;
+  --ss-accent-soft: #eef0ff;
+  --ss-accent-text: #4338ca;
+  --ss-success: #0a8a5a;
+  --ss-success-soft: #e6f6ef;
+  --ss-success-text: #08734b;
+  --ss-danger: #c8174e;
+  --ss-danger-soft: #fdecf1;
+  --ss-danger-text: #a8123f;
+  --ss-warning: #b87400;
+  --ss-warning-soft: #fdf3e1;
+  --ss-warning-text: #8f5a00;
+  --ss-font: var(--font-sans), system-ui, sans-serif;
+  --ss-mono: var(--font-mono), ui-monospace, monospace;
+  --ss-radius-md: 8px;
+  --sx-brand: #ea580c;
+  --sx-ease: cubic-bezier(0.45, 0, 0.1, 1);
+  --sx-settle: cubic-bezier(0.25, 0.8, 0.25, 1);
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--ss-well);
+  font: 12px/1.4 var(--ss-font);
+  color: var(--ss-text-strong);
+}
+
+/* The product's sidebar, as the dashboard draws it */
+.sx-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px 16px;
+}
+
+.sx-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  margin: 0 0 6px 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ss-text-strong);
+}
+
+.sx-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--sx-brand);
+  color: #fff;
+}
+
+.sx-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--ss-text);
+}
+
+/* The current page is marked by weight, not a pill: a pill would peek out
+   beside a satellite card */
+.sx-nav[data-on] {
+  color: var(--ss-text-strong);
+  font-weight: 600;
+}
+
+.sx-nav-gap {
+  height: 10px;
+}
+
+/* A check in a plan: status mark, name, and a quiet trailing detail */
+.sx-check {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  border-bottom: 1px solid var(--ss-line-faint);
+}
+
+.sx-check-name {
+  font-size: 12px;
+  color: var(--ss-text-strong);
+}
+
+.sx-check-meta {
+  font-size: 11px;
+  color: var(--ss-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.sx-fail {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ss-danger);
+  color: #fff;
+}
+
+.sx-mono {
+  font-family: var(--ss-mono);
+  font-size: 0.9em;
+}
+
+.sx-run-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ss-text-strong);
+}
+
+.sx-run-sub {
+  font-size: 11px;
+  color: var(--ss-text);
+}
+
+.sx-label {
+  font-size: 11px;
+  color: var(--ss-text);
+}

@@ -1,0 +1,100 @@
+.pc {
+  & .pc-window {
+    position: absolute;
+    top: 24px;
+    left: 112px;
+    width: 520px;
+    height: 360px;
+    border-radius: 10px;
+    box-shadow: var(--ss-shadow-hero);
+  }
+
+  & .pc-main {
+    height: 100%;
+    padding: 14px 16px 0;
+    background: var(--ss-surface);
+  }
+
+  & .pc-title-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--ss-line);
+  }
+
+  & .pc-section {
+    display: grid;
+    gap: 5px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--ss-line-faint);
+  }
+
+  & .pc-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  & .pc-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: var(--ss-canvas);
+    box-shadow: inset 0 0 0 1px var(--ss-line);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  & .pc-chip[data-rule] {
+    background: var(--ss-accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ss-accent) 22%, transparent);
+    color: var(--ss-accent-text);
+  }
+
+  & .pc-approval {
+    position: absolute;
+    left: 24px;
+    bottom: 24px;
+    display: grid;
+    gap: 2px;
+    width: 196px;
+    padding: 14px 16px 10px;
+    border-radius: 12px;
+    background: var(--ss-surface);
+    box-shadow: var(--ss-shadow-satellite);
+  }
+
+  & .pc-ap-title {
+    margin-bottom: 0;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  & .pc-ap-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 28px;
+    border-top: 1px solid var(--ss-line-faint);
+  }
+
+  & .pc-ap-value {
+    font-size: 11.5px;
+  }
+
+  /* Phone column: no sidebar; the satellite moves to the right, over filler rows */
+  & .ss-stage[data-layout="compact"] .pc-window {
+    left: 24px;
+    width: 400px;
+    height: 420px;
+  }
+
+  & .ss-stage[data-layout="compact"] .pc-approval {
+    left: auto;
+    right: 24px;
+    bottom: 24px;
+  }
+}

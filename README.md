@@ -232,3 +232,5 @@ Never let model output choose arbitrary commands, workflows, repositories, crede
 ## License
 
 Stackspan is source-available under the [PolyForm Noncommercial License 1.0.0](./LICENSE.md). You may read, run and change it for any noncommercial purpose, such as personal projects, study, research, or use by a charity, school or public body. Commercial use is not permitted. To ask about a commercial license, contact [Devin Vasavong](https://github.com/devinvasavong).
+
+The stageshow kit in [`apps/web/components/stageshow-kit`](./apps/web/components/stageshow-kit) is third-party code under the MIT License; its [license](./apps/web/components/stageshow-kit/LICENSE) applies to that folder, not the PolyForm license.
