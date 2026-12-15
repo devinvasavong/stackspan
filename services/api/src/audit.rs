@@ -93,6 +93,11 @@ pub enum EventKind {
         approved: bool,
         manifest_digest: Option<String>,
     },
+    /// The approval's manifest was stored in the S3 evidence bucket.
+    ManifestArchived {
+        bucket: String,
+        key: String,
+    },
     /// A person asked for something and was refused.
     Refused {
         action: String,
@@ -269,6 +274,21 @@ pub fn record(before: &StoredRun, after: &mut StoredRun, at: u64) {
             EventKind::Decided {
                 approved: decision.approved,
                 manifest_digest: decision.manifest_digest.clone(),
+            },
+        );
+    }
+    if let Some(archive) = after.decision.as_ref().and_then(|d| d.archive.as_ref())
+        && before
+            .decision
+            .as_ref()
+            .and_then(|d| d.archive.as_ref())
+            .is_none()
+    {
+        push(
+            None,
+            EventKind::ManifestArchived {
+                bucket: archive.bucket.clone(),
+                key: archive.key.clone(),
             },
         );
     }

@@ -133,6 +133,8 @@ pub fn public(mut run: StoredRun) -> StoredRun {
     if let Some(decision) = &mut run.decision {
         decision.by = "maintainer".into();
         decision.note = None;
+        // Where the evidence bucket keeps it is the operator's business.
+        decision.archive = None;
     }
     run
 }

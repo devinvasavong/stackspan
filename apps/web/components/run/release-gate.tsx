@@ -302,6 +302,20 @@ function DecisionRecord({ run, decision, repositoryId }: { run: LiveRun; decisio
             <dt>Manifest</dt>
             <dd className="mono">{decision.manifest_digest ?? "—"}</dd>
           </div>
+          {decision.approved && !readOnly ? (
+            <div className="wide">
+              <dt>Stored in</dt>
+              <dd>
+                {decision.archive ? (
+                  <span className="mono break-anywhere">
+                    s3://{decision.archive.bucket}/{decision.archive.key}
+                  </span>
+                ) : (
+                  <span className="muted">Not in the evidence bucket yet. Downloading the manifest tries again.</span>
+                )}
+              </dd>
+            </div>
+          ) : null}
         </dl>
       )}
       {decision.approved && current && !readOnly && (

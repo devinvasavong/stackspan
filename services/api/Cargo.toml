@@ -9,6 +9,7 @@ rust-version.workspace = true
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-bedrockruntime = "1"
 aws-sdk-dynamodb = "1"
+aws-sdk-s3 = "1"
 aws-sdk-secretsmanager = "1"
 aws-sdk-sqs = "1"
 aws_lambda_events = { version = "0.15", default-features = false, features = ["sqs"] }

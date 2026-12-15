@@ -215,6 +215,7 @@ mod tests {
             queue,
             limits: Default::default(),
             demo: None,
+            evidence: None,
         }))
     }
 

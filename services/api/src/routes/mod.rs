@@ -217,6 +217,7 @@ mod tests {
             queue: crate::queue::Queue::InProcess,
             limits,
             demo,
+            evidence: None,
         }))
     }
 

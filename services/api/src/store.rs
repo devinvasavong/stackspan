@@ -338,6 +338,9 @@ pub struct Decision {
     pub manifest: Option<stackspan_core::release::Manifest>,
     /// `sha256:…` of the manifest as served, for an approval.
     pub manifest_digest: Option<String>,
+    /// Where the manifest was stored in the evidence bucket, once it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<crate::evidence::ManifestArchive>,
 }
 
 /// A dispatch in progress. Only the claim's holder may finish it; a claim
@@ -707,7 +710,7 @@ fn partition_key(repository_id: u64) -> AttributeValue {
 }
 
 /// True for an `http(s)://` URL whose host is this machine.
-fn is_loopback(url: &str) -> bool {
+pub(crate) fn is_loopback(url: &str) -> bool {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

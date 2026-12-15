@@ -252,7 +252,10 @@ pub async fn decide(
     }
     let action = if request.approve { "approve" } else { "reject" };
     match record_decision(&state, &session, repository_id, &run_id, request).await {
-        Ok(run) => Json(json!({ "run": run })).into_response(),
+        Ok(run) => {
+            let run = crate::release::archive_manifest(&state, repository_id, run).await;
+            Json(json!({ "run": run })).into_response()
+        }
         Err(refusal) => {
             // A refused decision is part of the run's history (FR-15).
             let reason = match &refusal {
@@ -328,6 +331,14 @@ pub async fn manifest(
         Ok(Some(run)) => run,
         Ok(None) => return run_not_found(),
         Err(_) => return storage_unavailable(),
+    };
+    // Not stored in the evidence bucket yet (S3 was down at approval): try again.
+    let run = if run.status == RunState::ReleaseReady
+        && run.decision.as_ref().is_some_and(|d| d.archive.is_none())
+    {
+        crate::release::archive_manifest(&state, repository_id, run).await
+    } else {
+        run
     };
     let decision = run
         .decision

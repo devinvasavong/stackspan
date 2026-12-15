@@ -14,6 +14,52 @@ Built for an AWS hackathon. The product requirements are in [PRD.md](./PRD.md); 
 - `infra/terraform` — AWS foundation for Amplify Hosting, API Gateway, Lambda, DynamoDB, S3 evidence storage, IAM, and CloudWatch logs.
 - `infra/local` — Docker setup for the AWS Emulator, with AWS telemetry disabled.
 
+## Architecture
+
+```mermaid
+flowchart LR
+  dev([Developer]) -->|opens or pushes| PR
+  people([Maintainer or demo visitor]) --> UI
+
+  subgraph GitHub
+    PR[Pull request]
+    GA["GitHub Actions<br/>stackspan-ci.yml · stackspan-preview.yml<br/>always from the default branch"]
+  end
+
+  subgraph AWS
+    UI["Next.js dashboard<br/>Amplify Hosting"]
+    GW[API Gateway HTTP API]
+    API["API Lambda<br/>Rust · axum"]
+    Q[[SQS work queue]]
+    W["Worker Lambda<br/>same binary"]
+    DDB[("DynamoDB<br/>runs · policies · audit · limits")]
+    S3[("S3 evidence bucket<br/>approved manifests, write-once")]
+    BR["Amazon Bedrock<br/>Converse API"]
+    SM[Secrets Manager]
+    PV["Amplify preview app<br/>separate from the dashboard"]
+  end
+
+  CORE{{"stackspan-core, in process<br/>policy · plan compiler · replanning · release gate"}}
+
+  PR -->|"signed webhooks:<br/>pull_request, workflow_run"| GW
+  UI -->|/api proxy| GW --> API
+  API -->|plan, dispatch, collect| Q --> W
+  API --> DDB
+  W --> DDB
+  W -->|plan proposal| BR
+  API -.->|every decision| CORE
+  W -.->|every decision| CORE
+  W -->|"workflow_dispatch of fixed workflows,<br/>reads results and artifacts"| GA
+  GA -->|GitHub OIDC role| PV
+  API -->|on approval| S3
+  SM -.->|"GitHub App key, webhook secret"| API
+```
+
+- **One Rust binary, two roles.** The API Lambda answers the dashboard and GitHub's webhooks; the worker Lambda (`STACKSPAN_ROLE=worker`) takes the slower steps from SQS: planning, dispatch and collecting results. Locally both run in one process, with an in-process queue.
+- **The model proposes; `stackspan-core` decides.** Bedrock may suggest a plan, but the plan compiler, replanning rules and release gate are deterministic Rust with no I/O, and they decide from the policy and GitHub's own record of each run.
+- **State and evidence.** Runs, policy versions, sessions, the audit history and usage slots live in DynamoDB, each change a versioned conditional write. On approval, the evidence manifest is also written to S3 under its SHA-256, which S3 verifies, and never overwritten (`services/api/src/evidence.rs`).
+- **No Cognito or Step Functions.** People sign in through the GitHub App installation, and the session is limited to one repository. SQS and DynamoDB's conditional writes give the retries and single dispatch that Step Functions would have, the fallback PRD §10 allows.
+
 ## Prerequisites
 
 - Rust stable and Cargo (see `rust-toolchain.toml`)
@@ -78,7 +124,7 @@ The connect page then shows each step's real state:
 - **Plan generation.** An analyzed run is planned: when `BEDROCK_MODEL_ID` is set, Amazon Bedrock (Converse API) proposes an execution graph from the analysis, the policy and the fixed tool catalog; otherwise the policy alone plans. Either way `stackspan-core`'s plan compiler decides what can run: it drops unknown tools, duplicate nodes, bad dependencies and cycles, restores every required and condition-required check, adds prerequisites (a build before tests, a deployment before the health check), trims optional checks to fit `max_execution_minutes`, and lists every correction on the run page next to the graph. A proposal with any field outside the schema is refused outright. When some changed files weren't read, every condition is treated as triggered. The time estimate is the longest dependency chain, since independent checks run in parallel, and a model's extra dependency is ignored if it would push that chain past the limit.
 - **Job dispatch.** A planned run that fits its time limit is dispatched as soon as it's planned. Stackspan claims the run (so two requests can't both dispatch it), then starts each check whose dependencies are met by dispatching its workflow from a fixed map (`stackspan-ci.yml` for build, tests, scans and migration checks; `stackspan-preview.yml` for the preview). The workflows run on the repository's default branch, so a pull request can't change the definitions that check it, with the run id, the exact commit and the attempt as validated inputs. This needs **Actions: Read and write** on the GitHub App. Each check's job, its GitHub workflow run link and any refusal show on the run page; a failed dispatch can be retried with **Dispatch again**, which only re-sends the checks that didn't start. Checks that wait on others start once their results arrive.
 - **Result collection.** When a workflow run finishes, GitHub sends a `workflow_run` event (subscribe the GitHub App to **Workflow runs**); the delivery only says which run to look at. Stackspan reads the run and its artifacts from GitHub's API and counts a result only if it is the exact run Stackspan dispatched: same id and repository, a `workflow_dispatch` of the expected workflow file, from the default branch, and still on its first attempt. A re-run started by hand in GitHub, a cancelled or skipped run, or a build that passed without its `build-<sha>` artifact (and the digest GitHub computed for it) is shown as *doesn't count* and can't satisfy a gate. The evidence file the workflow uploads isn't trusted for pass or fail, because the pull request's code ran on the same runner. Each result's evidence (conclusion, the workflow's revision, artifact digests) is saved on the job; finished checks unblock the next ones, and the run ends as **checks failed**, or goes to the release gate. While a run executes, the run page also asks the API to read results every 10 seconds, in case a delivery was missed (`POST /repositories/{id}/runs/{run_id}/collect`). Every run update is a versioned conditional write, so a result and a dispatch landing at once can't overwrite each other.
-- **Release gate and approval.** When every planned check has passed, a deterministic gate judges the run on its own (`crates/stackspan-core/src/release.rs`). It works out what the policy requires from the policy version the run was planned under, the change analysis's conditions and any evidence-driven plan revisions, never from the plan's node list. So a plan that left out a required check can't make a release ready. Each required check needs a result that counts: GitHub's record of the dispatched workflow run succeeding on its first attempt, and for the build, its unexpired `build-<sha>` artifact with a digest. A run that passes waits for approval; otherwise it's **blocked**, with each problem listed. Only a maintainer (Maintain or Admin role on GitHub, checked live) can approve or reject (`POST /repositories/{id}/runs/{run_id}/decision`). An approval must name the commit and plan revision the person saw, the pull request must still be open with that commit as its head, and the gate is evaluated again inside the save. Approving deploys nothing. It records a **release-ready** decision bound to the commit, policy version, plan revision, build digest and preview, plus an evidence manifest whose SHA-256 digest is stored with it (`GET …/manifest`, served byte for byte). A new push supersedes the run and its approval.
+- **Release gate and approval.** When every planned check has passed, a deterministic gate judges the run on its own (`crates/stackspan-core/src/release.rs`). It works out what the policy requires from the policy version the run was planned under, the change analysis's conditions and any evidence-driven plan revisions, never from the plan's node list. So a plan that left out a required check can't make a release ready. Each required check needs a result that counts: GitHub's record of the dispatched workflow run succeeding on its first attempt, and for the build, its unexpired `build-<sha>` artifact with a digest. A run that passes waits for approval; otherwise it's **blocked**, with each problem listed. Only a maintainer (Maintain or Admin role on GitHub, checked live) can approve or reject (`POST /repositories/{id}/runs/{run_id}/decision`). An approval must name the commit and plan revision the person saw, the pull request must still be open with that commit as its head, and the gate is evaluated again inside the save. Approving deploys nothing. It records a **release-ready** decision bound to the commit, policy version, plan revision, build digest and preview, plus an evidence manifest whose SHA-256 digest is stored with it (`GET …/manifest`, served byte for byte). When `EVIDENCE_BUCKET` is set, the manifest is also written once to S3, under a key holding that digest; S3 checks the bytes against it and refuses to overwrite the object. If S3 is unavailable, the approval stands and the next download tries again. A new push supersedes the run and its approval.
 - **Failure handling.** A check that doesn't pass is classified from GitHub's own record: the run's conclusion and, for a `failure`, the first step that failed (`crates/stackspan-core/src/failure.rs`). *Infrastructure* (setting up, checking out, installing, uploading, a timeout, a cancellation Stackspan didn't ask for) retries on its own, up to the policy's `max_transient_retries_per_node`. *Setup* (inputs, repository variables, the fixture, AWS credentials, the preview deployment) waits for a person to fix it and press **Retry** (`POST /repositories/{id}/runs/{run_id}/retry`); infrastructure failures past the limit can be retried the same way. A *failed check* (the build, tests, scan, migration or preview health) needs a new commit, and a result that isn't the run Stackspan dispatched is never retried. Each attempt is a new dispatch with its own attempt number, and only the latest counts at the gate.
 - **Audit history.** Every run keeps an append-only history (`services/api/src/audit.rs`), shown as **Activity** on the run page: the pull request event that started it, the analysis, the plan and the policy version it used, each dispatch and result (with its failure kind and step), retries and who asked for them, plan revisions, the gate's verdicts, the decision and its manifest digest, and supersession. Refused requests are recorded too, with who asked and why: an approval by someone without the Maintain role, a retry of a failed check. Events are derived by comparing the run before and after each save and are written in the same conditional write, so the history can't disagree with the run.
 - **Operational limits.** The server enforces its own caps whatever a repository's policy says, because the policy lives in the repository (`services/api/src/limits.rs`). A repository may have `STACKSPAN_MAX_ACTIVE_RUNS` runs (default 2) dispatching or executing at once; another run waits, planned, and starts when one finishes. Slots are one record saved with compare-and-swap, so two runs can't both take the last one, and a slot whose run finished or never started frees itself. A run stops as **limit reached** once it runs longer than its policy's `max_execution_minutes` or `STACKSPAN_MAX_EXECUTION_MINUTES` (default 60), whichever is lower. Automatic retries per check are capped by `STACKSPAN_MAX_RETRIES_PER_CHECK` (default 3). Per repository and UTC day, `STACKSPAN_CHECKS_PER_DAY` (default 60) GitHub Actions runs may start: a run that would go over stops. After `STACKSPAN_MODEL_CALLS_PER_DAY` (default 25) model calls, plans come from the policy alone, which costs nothing, and say so. `GET /repositories/{id}/usage` returns the limits and today's use.

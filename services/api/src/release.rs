@@ -208,6 +208,7 @@ pub async fn decide(
                 binding: bound,
                 manifest,
                 manifest_digest,
+                archive: None,
             });
         })
         .await?;
@@ -259,6 +260,53 @@ fn not_decidable(run: &StoredRun) -> String {
             "The release gate is blocking this run, so it can only be rejected.".into()
         }
         _ => "The checks haven't finished yet.".into(),
+    }
+}
+
+/// Stores an approved run's manifest in the evidence bucket (evidence.rs)
+/// and records where. Best effort: the approval stands either way, and the
+/// next manifest download tries again.
+pub async fn archive_manifest(state: &AppState, repository_id: u64, run: StoredRun) -> StoredRun {
+    let Some(evidence) = &state.evidence else {
+        return run;
+    };
+    let Some(decision) = run.decision.as_ref().filter(|d| d.archive.is_none()) else {
+        return run;
+    };
+    let (Some(manifest), Some(digest)) = (&decision.manifest, &decision.manifest_digest) else {
+        return run;
+    };
+    let digest = digest.clone();
+    let archive = match evidence
+        .put_manifest(
+            repository_id,
+            &run.id,
+            &digest,
+            manifest_bytes(manifest),
+            now(),
+        )
+        .await
+    {
+        Ok(archive) => archive,
+        Err(message) => {
+            eprintln!("run {}: manifest not archived: {message}", run.id);
+            return run;
+        }
+    };
+    let saved = state
+        .store
+        .transition(repository_id, &run.id, &[RunState::ReleaseReady], &|r| {
+            if let Some(d) = r.decision.as_mut()
+                && d.archive.is_none()
+                && d.manifest_digest.as_deref() == Some(digest.as_str())
+            {
+                d.archive = Some(archive.clone());
+            }
+        })
+        .await;
+    match saved {
+        Ok(Transition::Changed(r) | Transition::Unchanged(r)) => r,
+        _ => run,
     }
 }
 

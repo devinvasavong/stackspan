@@ -10,6 +10,7 @@ mod audit;
 mod collector;
 mod demo;
 mod dispatcher;
+mod evidence;
 mod limits;
 mod onboarding;
 mod planner;
@@ -55,6 +56,8 @@ pub struct Inner {
     pub limits: limits::ServerLimits,
     /// The public demo's sandbox and scenarios (FR-16); `None` turns it off.
     pub demo: Option<demo::DemoConfig>,
+    /// The S3 evidence bucket for approved manifests; `None` keeps them in DynamoDB only.
+    pub evidence: Option<evidence::EvidenceStore>,
 }
 
 pub struct GitHub {
@@ -121,6 +124,7 @@ async fn main() -> Result<(), lambda_http::Error> {
         queue: queue::Queue::from_env(on_lambda).await,
         limits: limits::ServerLimits::from_env(),
         demo: demo::DemoConfig::from_env(),
+        evidence: evidence::EvidenceStore::from_env(on_lambda).await,
     }));
 
     // The same binary is the queue's worker (see queue.rs): Terraform deploys

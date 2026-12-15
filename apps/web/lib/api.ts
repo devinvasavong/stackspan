@@ -182,6 +182,7 @@ export type RunEvent = { at: number; actor: string | null } & (
   | { kind: "retry_requested"; node: string; attempt: number }
   | { kind: "gate_evaluated"; ready: boolean; policy_version: number | null; blockers: number }
   | { kind: "decided"; approved: boolean; manifest_digest: string | null }
+  | { kind: "manifest_archived"; bucket: string; key: string }
   | { kind: "refused"; action: string; reason: string }
   | { kind: "superseded"; by_run: string }
   | { kind: "waiting"; reason: string }
@@ -226,6 +227,8 @@ export type Decision = {
   note: string | null;
   binding: Binding;
   manifest_digest: string | null;
+  /** Where the manifest is stored in the S3 evidence bucket, once it is. */
+  archive?: { bucket: string; key: string; at: number } | null;
 };
 
 /** One plan change from a check's result; `added` is empty when the policy refused it. */

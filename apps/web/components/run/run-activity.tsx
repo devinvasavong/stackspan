@@ -77,6 +77,8 @@ function describe(
         tone: e.approved ? "success" : "danger",
         detail: e.manifest_digest ? `Manifest ${e.manifest_digest}` : undefined,
       };
+    case "manifest_archived":
+      return { text: "Manifest stored in the evidence bucket", tone: "neutral", detail: `s3://${e.bucket}/${e.key}` };
     case "refused":
       return { text: `Refused: ${e.action}`, tone: "danger", detail: e.reason };
     case "superseded":

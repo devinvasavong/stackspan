@@ -334,6 +334,7 @@ a.list-title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .details dt { color: var(--color-text-muted); }
 .details dd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-inline-size: 0; }
 .details .wide { grid-column: span 2; }
+.break-anywhere { min-inline-size: 0; overflow-wrap: anywhere; }
 .details .truncate { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .icon-text { display: inline-flex; align-items: center; gap: var(--space-2); min-inline-size: 0; max-inline-size: 100%; }
 .icon-text > svg { flex: none; color: var(--color-text-muted); }

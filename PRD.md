@@ -263,40 +263,65 @@ From any active state, a newer commit, cancellation or execution-limit breach ma
 
 ## 10. Technical architecture
 
+As built. The original proposal used Cognito, Step Functions and a separate planning Lambda; the notes under the table say what changed.
+
 ```mermaid
-flowchart TD
-  GH[GitHub PR and workflow events] --> API[API Gateway + webhook Lambda]
-  UI[Next.js dashboard on Amplify] --> APP[Application API]
-  API --> ORCH[Step Functions orchestration]
-  APP --> ORCH
-  ORCH --> PLAN[Planning Lambda + Amazon Bedrock]
-  ORCH --> POLICY[Deterministic policy evaluator]
-  ORCH --> EXEC[Allowlisted tool executor]
-  EXEC --> GA[GitHub Actions workflows]
-  GA --> PREVIEW[Isolated Amplify preview]
-  GA -->|Verified run evidence| API
-  ORCH --> STORE[(DynamoDB)]
-  APP --> STORE
-  ORCH --> LOGS[(S3 evidence and artifacts)]
-  APP --> AUTH[Cognito + repository authorization]
+flowchart LR
+  dev([Developer]) -->|opens or pushes| PR
+  people([Maintainer or demo visitor]) --> UI
+
+  subgraph GitHub
+    PR[Pull request]
+    GA["GitHub Actions<br/>stackspan-ci.yml · stackspan-preview.yml<br/>always from the default branch"]
+  end
+
+  subgraph AWS
+    UI["Next.js dashboard<br/>Amplify Hosting"]
+    GW[API Gateway HTTP API]
+    API["API Lambda<br/>Rust · axum"]
+    Q[[SQS work queue]]
+    W["Worker Lambda<br/>same binary"]
+    DDB[("DynamoDB<br/>runs · policies · audit · limits")]
+    S3[("S3 evidence bucket<br/>approved manifests, write-once")]
+    BR["Amazon Bedrock<br/>Converse API"]
+    SM[Secrets Manager]
+    PV["Amplify preview app<br/>separate from the dashboard"]
+  end
+
+  CORE{{"stackspan-core, in process<br/>policy · plan compiler · replanning · release gate"}}
+
+  PR -->|"signed webhooks:<br/>pull_request, workflow_run"| GW
+  UI -->|/api proxy| GW --> API
+  API -->|plan, dispatch, collect| Q --> W
+  API --> DDB
+  W --> DDB
+  W -->|plan proposal| BR
+  API -.->|every decision| CORE
+  W -.->|every decision| CORE
+  W -->|"workflow_dispatch of fixed workflows,<br/>reads results and artifacts"| GA
+  GA -->|GitHub OIDC role| PV
+  API -->|on approval| S3
+  SM -.->|"GitHub App key, webhook secret"| API
 ```
 
-| Layer          | Proposed technology                                        | Responsibility                                          |
+| Layer          | Technology                                                 | Responsibility                                          |
 | -------------- | ---------------------------------------------------------- | ------------------------------------------------------- |
 | Frontend       | Next.js, TypeScript, style framework of choice             | Dashboard, graph, run history and policy                |
 | Hosting        | AWS Amplify                                                | Public web application, preview integration             |
-| Authentication | Amazon Cognito + GitHub App                                | User identity and scoped repository integration         |
+| Authentication | GitHub App user authorization + signed session cookie      | User identity and scoped repository integration         |
 | Event intake   | API Gateway + Lambda                                       | Signature verification, deduplication, validation       |
-| Orchestration  | AWS Step Functions                                         | Durable waits, retries, bounded state transitions       |
-| Planning       | Bedrock via Lambda                                         | Structured execution proposals and evidence summaries   |
-| Policy         | Deterministic TypeScript module                            | Baselines, conditions, constraints, approval validation |
+| Orchestration  | Amazon SQS + worker Lambda, DynamoDB conditional writes    | Durable waits, retries, bounded state transitions       |
+| Planning       | Amazon Bedrock (Converse API), called from the worker      | Structured execution proposals                          |
+| Policy         | Deterministic Rust crate (`stackspan-core`)                | Baselines, conditions, constraints, approval validation |
 | Tool execution | GitHub Actions                                             | Build, test, scan, migration test, isolated preview     |
 | State          | DynamoDB                                                   | Run, node, policy and approval metadata                 |
-| Evidence       | S3                                                         | Sanitized logs/manifests with retention limits          |
-| Secrets        | AWS Secrets Manager or appropriate encrypted configuration | GitHub App key, webhook secret                          |
+| Evidence       | S3, plus each run's DynamoDB record                        | Write-once approved manifests; check evidence per run   |
+| Secrets        | AWS Secrets Manager                                        | GitHub App key, webhook secret                          |
 | Observability  | CloudWatch                                                 | Structured service logs, metrics and alarms             |
 
 Use the current AWS Agent Toolkit Amplify skill during development, preserve proof as required by the event, and confirm Amplify free-tier deployment and preview API compatibility early. Exact AWS service availability, quota, pricing and model access must be validated at implementation time.
+
+What changed from the proposal: Cognito was dropped because every user is a GitHub repository maintainer, so the GitHub App's user authorization identifies them and limits them to one repository. Step Functions was replaced by the DynamoDB-backed worker fallback described below. Planning runs in the worker instead of its own Lambda.
 
 For a simpler initial implementation, keep planner and policy in one backend repository while preserving independent deterministic authorization boundaries. If Step Functions complexity threatens schedule, replace it for MVP with a durable DynamoDB-backed worker/state machine without weakening idempotency, timeout or audit requirements.
 
