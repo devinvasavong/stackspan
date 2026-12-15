@@ -20,3 +20,7 @@ terraform.tfvars
 .env.*
 !.env.example
 .DS_Store
+
+# Local tool and build caches
+.impeccable/
+*.tsbuildinfo
