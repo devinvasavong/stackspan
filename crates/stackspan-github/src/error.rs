@@ -17,6 +17,9 @@ pub enum GitHubError {
     #[error("repository name {0:?} is not in owner/name form")]
     InvalidRepositoryName(String),
 
+    #[error("{0:?} is not a GitHub login")]
+    InvalidLogin(String),
+
     #[error("{0:?} is not a full commit SHA")]
     InvalidCommit(String),
 

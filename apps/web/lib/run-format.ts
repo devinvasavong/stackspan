@@ -1,5 +1,11 @@
 import type { Job, LiveRun } from "./api";
 
+export const conditionLabels: Record<string, string> = {
+  database_schema_changed: "Database schema changed",
+  checkout_api_changed: "Checkout API changed",
+  dependency_manifest_changed: "Dependencies changed",
+};
+
 /** Catalog tool ids as people read them. */
 export const toolLabels: Record<string, string> = {
   build: "Build",
@@ -51,7 +57,21 @@ export function runProgress(run: LiveRun): string {
         : run.revisions?.some((r) => r.added.length === 0)
           ? "A needed plan change was refused"
           : "A check didn't pass";
+    case "awaiting_approval":
+      return `${checks(total)} passed · waiting for a maintainer`;
+    case "blocked":
+      return `Release gate: ${blockerCount(run)} blocking`;
+    case "release_ready":
+      return `Approved by ${run.decision?.by ?? "a maintainer"}`;
+    case "rejected":
+      return `Rejected by ${run.decision?.by ?? "a maintainer"}`;
     case "superseded":
       return "Replaced by a newer commit";
   }
+}
+
+function blockerCount(run: LiveRun) {
+  const gate = run.gate;
+  const n = gate ? gate.blockers.length + gate.checks.filter((c) => c.blocker).length : 0;
+  return n === 1 ? "1 problem" : `${n} problems`;
 }

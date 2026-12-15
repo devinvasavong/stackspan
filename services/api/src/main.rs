@@ -11,6 +11,7 @@ mod dispatcher;
 mod onboarding;
 mod planner;
 mod queue;
+mod release;
 mod routes;
 mod session;
 mod settings;

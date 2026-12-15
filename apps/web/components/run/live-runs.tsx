@@ -21,6 +21,10 @@ export const runState: Record<LiveRun["status"], { label: string; tone: Tone }> 
   dispatch_failed: { label: "Dispatch failed", tone: "danger" },
   checks_passed: { label: "Checks passed", tone: "success" },
   checks_failed: { label: "Checks failed", tone: "danger" },
+  awaiting_approval: { label: "Awaiting approval", tone: "pending" },
+  blocked: { label: "Blocked", tone: "danger" },
+  release_ready: { label: "Release-ready", tone: "success" },
+  rejected: { label: "Rejected", tone: "danger" },
   superseded: { label: "Superseded", tone: "neutral" },
 };
 
@@ -28,8 +32,9 @@ export const runState: Record<LiveRun["status"], { label: string; tone: Tone }> 
 const filters: { key: string; label: string; statuses?: LiveRun["status"][] }[] = [
   { key: "all", label: "All" },
   { key: "active", label: "Active", statuses: ["queued", "analyzed", "planned", "dispatching", "executing"] },
-  { key: "passed", label: "Passed", statuses: ["checks_passed"] },
-  { key: "failed", label: "Failed", statuses: ["analysis_failed", "dispatch_failed", "checks_failed"] },
+  { key: "approval", label: "Needs approval", statuses: ["awaiting_approval", "checks_passed"] },
+  { key: "ready", label: "Release-ready", statuses: ["release_ready"] },
+  { key: "failed", label: "Failed", statuses: ["analysis_failed", "dispatch_failed", "checks_failed", "blocked", "rejected"] },
   { key: "superseded", label: "Superseded", statuses: ["superseded"] },
 ];
 

@@ -15,13 +15,8 @@ import { Badge, Status } from "../ui/status";
 import type { Tone } from "@/lib/status";
 import { toast } from "../ui/toast";
 import { runState, triggerLabel } from "./live-runs";
-import { latestJobs, runProgress, toolLabels } from "@/lib/run-format";
-
-const conditionLabels: Record<string, string> = {
-  database_schema_changed: "Database schema changed",
-  checkout_api_changed: "Checkout API changed",
-  dependency_manifest_changed: "Dependencies changed",
-};
+import { ReleaseGate } from "./release-gate";
+import { conditionLabels, latestJobs, runProgress, toolLabels } from "@/lib/run-format";
 
 const kindLabels: Record<ChangeAnalysis["files"][number]["kind"], string> = {
   migration: "Migration",
@@ -141,6 +136,8 @@ export function LiveRunDetail({ runId }: { runId: string }) {
       <RunNotice run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
 
       <RunSummary run={run} pullUrl={pullUrl} />
+
+      <ReleaseGate run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
 
       {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} revisions={run.revisions ?? []} />}
 
@@ -378,10 +375,34 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
       </Notice>
     );
   }
-  if (run.status === "checks_passed") {
+  if (run.status === "checks_passed" || run.status === "awaiting_approval") {
     return (
-      <Notice tone="success" title="Every planned check passed">
-        Each result was read from GitHub&apos;s own record of the workflow run Stackspan started. Policy evaluation and approval come next.
+      <Notice tone="info" title="Waiting for a maintainer's decision">
+        Every check the policy requires passed, by GitHub&apos;s own record of each workflow run Stackspan started. Approve or reject it under
+        Release gate.
+      </Notice>
+    );
+  }
+  if (run.status === "blocked") {
+    return (
+      <Notice tone="danger" title="The release gate is blocking this run">
+        Every planned check passed, but the policy requires more than they cover. The problems are listed under Release gate. Push a fix
+        to start a new run, or reject this one.
+      </Notice>
+    );
+  }
+  if (run.status === "release_ready") {
+    return (
+      <Notice tone="success" title="Release-ready">
+        Approved by {run.decision?.by ?? "a maintainer"}. The decision and its evidence manifest are bound to commit{" "}
+        <span className="mono">{run.head_sha.slice(0, 7)}</span>; a new push replaces them. Nothing was deployed to production.
+      </Notice>
+    );
+  }
+  if (run.status === "rejected") {
+    return (
+      <Notice tone="warning" title={`Rejected by ${run.decision?.by ?? "a maintainer"}`}>
+        This commit won&apos;t be released. Push a new commit to start a new run.
       </Notice>
     );
   }

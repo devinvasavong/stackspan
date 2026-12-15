@@ -7,6 +7,8 @@
 //! dashboard while a run executes.
 
 use stackspan_core::dispatch::{JobStatus, latest, ready};
+use stackspan_core::release::{Gate, GateInput, evaluate};
+use stackspan_core::release_policy::PolicyDocument;
 use stackspan_core::replan::{Adaptation, adapt};
 use stackspan_core::results::{
     ArtifactRef, Evidence, ObservedRun, Outcome, Progress, evidence_artifact, judge, progress,
@@ -49,7 +51,9 @@ pub async fn collect(
     if run.status != RunState::Executing {
         return Ok(Some(run));
     }
-    let (max_revisions, max_minutes) = plan_limits(state, &run).await?;
+    let policy = planned_policy(state, &run).await?;
+    let limits = policy.release.limits;
+    let (max_revisions, max_minutes) = (limits.max_plan_revisions, limits.max_execution_minutes);
     let (finished, problem) =
         read_results(state, &run, installation_id.unwrap_or(run.installation_id)).await;
 
@@ -69,7 +73,7 @@ pub async fn collect(
             }
             run.collect_error = problem.clone();
             revise(run, max_revisions, max_minutes);
-            settle(run);
+            settle(run, &policy);
         })
         .await?;
     let run = match saved {
@@ -88,9 +92,12 @@ pub async fn collect(
     Ok(Some(run))
 }
 
-/// The revision and time limits of the policy version the run was planned
-/// under (the starter policy's when none was saved).
-async fn plan_limits(state: &AppState, run: &StoredRun) -> Result<(u32, u32), StoreError> {
+/// The policy version the run was planned under: the recommended policy
+/// when none was saved, or when that version can't be found.
+pub async fn planned_policy(
+    state: &AppState,
+    run: &StoredRun,
+) -> Result<PolicyDocument, StoreError> {
     let version = run.plan.as_ref().and_then(|p| p.policy_version);
     let policy = match version {
         Some(version) => state
@@ -101,10 +108,8 @@ async fn plan_limits(state: &AppState, run: &StoredRun) -> Result<(u32, u32), St
             .find(|stored| stored.version == version)
             .map(|stored| stored.policy),
         None => None,
-    }
-    .unwrap_or_else(stackspan_core::release_policy::PolicyDocument::starter);
-    let limits = &policy.release.limits;
-    Ok((limits.max_plan_revisions, limits.max_execution_minutes))
+    };
+    Ok(policy.unwrap_or_else(PolicyDocument::starter))
 }
 
 /// Applies the replanning rule to the results so far (FR-09). A revision
@@ -132,20 +137,41 @@ fn revise(run: &mut StoredRun, max_revisions: u32, max_minutes: u32) {
 }
 
 /// Moves an executing run to its final state once nothing more can run.
-pub fn settle(run: &mut StoredRun) {
+/// Passing every planned check isn't enough: the release gate then judges
+/// the run against `policy` on its own (FR-11).
+pub fn settle(run: &mut StoredRun, policy: &PolicyDocument) {
     if run.status != RunState::Executing {
         return;
     }
     let Some(plan) = &run.plan else { return };
-    run.status = match progress(plan, &run.jobs) {
-        Progress::Running => RunState::Executing,
-        // Evidence asked for more checking than the policy allowed.
-        Progress::Passed if run.revisions.iter().any(|r| r.added.is_empty()) => {
-            RunState::ChecksFailed
-        }
-        Progress::Passed => RunState::ChecksPassed,
-        Progress::Stopped => RunState::ChecksFailed,
+    let passed = match progress(plan, &run.jobs) {
+        Progress::Running => return,
+        Progress::Passed => true,
+        Progress::Stopped => false,
     };
+    let gate = gate(run, policy);
+    run.status = match (passed, gate.ready) {
+        (true, true) => RunState::AwaitingApproval,
+        // Evidence asked for more than the limits allowed, or the plan
+        // missed something the policy requires.
+        (true, false) => RunState::Blocked,
+        (false, _) => RunState::ChecksFailed,
+    };
+    run.gate = Some(gate);
+}
+
+/// The release gate's verdict on `run` as it stands.
+pub fn gate(run: &StoredRun, policy: &PolicyDocument) -> Gate {
+    evaluate(&GateInput {
+        policy,
+        policy_version: run.plan.as_ref().and_then(|p| p.policy_version),
+        head_sha: &run.head_sha,
+        analysis: run.analysis.as_ref(),
+        plan_revision: run.plan.as_ref().map_or(0, |p| p.revision),
+        revisions: &run.revisions,
+        jobs: &run.jobs,
+        now: now(),
+    })
 }
 
 /// Results for every running job that GitHub has finished, and why reading

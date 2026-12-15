@@ -2,17 +2,19 @@
 //! from pull request events, for the connected repository only.
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use super::error;
-use super::policies::{authorize, storage_unavailable};
+use super::policies::{authorize, bad_json, storage_unavailable};
 use crate::AppState;
 use crate::analysis::analyze_run;
 use crate::dispatcher::dispatch_ready;
 use crate::planner::plan_and_save;
+use crate::release::{DecisionRequest, Refusal, decide as record_decision, manifest_bytes};
 use crate::store::{RunState, is_run_id};
 
 pub async fn list(
@@ -194,4 +196,117 @@ pub async fn collect(
         ),
         Err(_) => storage_unavailable(),
     }
+}
+
+/// `POST /repositories/{id}/runs/{run_id}/decision`: a maintainer approves
+/// or rejects the run (FR-13). See `release.rs` for what is checked.
+pub async fn decide(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repository_id, run_id)): Path<(u64, String)>,
+    body: Result<Json<DecisionRequest>, JsonRejection>,
+) -> Response {
+    let session = match authorize(&state, &headers, repository_id) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return bad_json(rejection),
+    };
+    if !is_run_id(&run_id) {
+        return run_not_found();
+    }
+    match record_decision(&state, &session, repository_id, &run_id, request).await {
+        Ok(run) => Json(json!({ "run": run })).into_response(),
+        Err(refusal) => match refusal {
+            Refusal::NotFound => run_not_found(),
+            Refusal::NotDecidable(message) => {
+                error(StatusCode::CONFLICT, "not_awaiting_decision", &message)
+            }
+            Refusal::Changed(message) => error(StatusCode::CONFLICT, "run_changed", &message),
+            Refusal::NotMaintainer(message) => {
+                error(StatusCode::FORBIDDEN, "not_a_maintainer", &message)
+            }
+            Refusal::Blocked(blockers) => (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "gate_blocked",
+                    "message": "The release gate isn't satisfied, so this run can't be approved.",
+                    "blockers": blockers,
+                })),
+            )
+                .into_response(),
+            Refusal::Invalid(message) => error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_decision",
+                &message,
+            ),
+            Refusal::GitHub(message) => {
+                error(StatusCode::BAD_GATEWAY, "github_unavailable", &message)
+            }
+            Refusal::Storage => storage_unavailable(),
+        },
+    }
+}
+
+/// `GET /repositories/{id}/runs/{run_id}/manifest`: the release-ready
+/// manifest (FR-14), byte for byte what its digest covers. Only while the
+/// run is release-ready: a newer commit supersedes the approval.
+pub async fn manifest(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repository_id, run_id)): Path<(u64, String)>,
+) -> Response {
+    if let Err(response) = authorize(&state, &headers, repository_id) {
+        return response;
+    }
+    if !is_run_id(&run_id) {
+        return run_not_found();
+    }
+    let run = match state.store.run(repository_id, &run_id).await {
+        Ok(Some(run)) => run,
+        Ok(None) => return run_not_found(),
+        Err(_) => return storage_unavailable(),
+    };
+    let decision = run
+        .decision
+        .as_ref()
+        .filter(|_| run.status == RunState::ReleaseReady);
+    let Some((manifest, digest)) =
+        decision.and_then(|d| d.manifest.as_ref().zip(d.manifest_digest.as_ref()))
+    else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "no_manifest",
+            "Only a release-ready run has a manifest.",
+        );
+    };
+    let name = format!(
+        "attachment; filename=\"stackspan-release-pr{}-{}.json\"",
+        run.number,
+        &run.head_sha[..run.head_sha.len().min(7)]
+    );
+    let mut response = manifest_bytes(manifest).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(value) = HeaderValue::from_str(&name) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(digest) {
+        headers.insert("x-stackspan-manifest-digest", value);
+    }
+    response
+}
+
+fn run_not_found() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        "run_not_found",
+        "There's no run with that id in this repository.",
+    )
 }

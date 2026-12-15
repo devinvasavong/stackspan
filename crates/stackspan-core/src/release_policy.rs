@@ -10,8 +10,6 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::policy::ReleasePolicy;
-
 /// Checks a policy may require. `deploy_preview` is absent on purpose: it is a
 /// step towards `preview_health`, not evidence on its own.
 pub const GATEABLE_CHECKS: &[&str] = &[
@@ -129,15 +127,6 @@ pub struct ValidatedPolicy(PolicyDocument);
 impl ValidatedPolicy {
     pub fn document(&self) -> &PolicyDocument {
         &self.0
-    }
-
-    /// The checks the release gate must see for this policy version, for
-    /// [`crate::policy::evaluate_release`].
-    pub fn release_gate(&self, policy_version: u32) -> ReleasePolicy {
-        ReleasePolicy {
-            version: policy_version,
-            required_checks: self.0.release.required_checks.clone(),
-        }
     }
 }
 
@@ -443,13 +432,5 @@ mod tests {
         let warning = &validation.issues[0];
         assert_eq!(warning.severity, Severity::Warning);
         assert_eq!(warning.field, "conditions.checkout_api_changed");
-    }
-
-    #[test]
-    fn a_validated_policy_feeds_the_release_gate() {
-        let validated = PolicyDocument::starter().validate().policy.unwrap();
-        let gate = validated.release_gate(4);
-        assert_eq!(gate.version, 4);
-        assert_eq!(gate.required_checks.len(), 4);
     }
 }

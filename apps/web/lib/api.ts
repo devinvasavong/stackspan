@@ -126,6 +126,50 @@ export type LiveRun = {
   dispatch_claim?: { id: string; at: number; recovers: boolean } | null;
   /** Plan changes made from check results (`stackspan_core::replan::Revision`). */
   revisions?: Revision[];
+  /** The release gate's verdict, once the checks settled. */
+  gate?: Gate | null;
+  /** A maintainer's approval or rejection. */
+  decision?: Decision | null;
+};
+
+/** Why the policy requires a check (`stackspan_core::release::Because`). */
+export type Because = { kind: "required" } | { kind: "condition"; condition: string } | { kind: "evidence"; from: string };
+
+/** `stackspan_core::release::Gate`: the release gate's verdict (FR-11). */
+export type Gate = {
+  ready: boolean;
+  policy_version: number | null;
+  plan_revision: number;
+  checks: {
+    check: string;
+    because: Because[];
+    satisfied_by: { attempt: number; workflow_run_id: number; html_url: string | null; workflow_sha: string; collected_at: number } | null;
+    blocker: string | null;
+  }[];
+  blockers: string[];
+  /** Seconds since 1970. */
+  evaluated_at: number;
+};
+
+/** What an approval is bound to (`stackspan_core::release::Binding`). */
+export type Binding = {
+  head_sha: string;
+  policy_version: number | null;
+  plan_revision: number;
+  build_digest: string | null;
+  preview_workflow_run_id: number | null;
+  preview_url: string | null;
+};
+
+/** `store::Decision`: a maintainer's decision, with the manifest for an approval. */
+export type Decision = {
+  approved: boolean;
+  by: string;
+  /** Seconds since 1970. */
+  at: number;
+  note: string | null;
+  binding: Binding;
+  manifest_digest: string | null;
 };
 
 /** One plan change from a check's result; `added` is empty when the policy refused it. */
@@ -150,6 +194,10 @@ export type RunStatus =
   | "dispatch_failed"
   | "checks_passed"
   | "checks_failed"
+  | "awaiting_approval"
+  | "blocked"
+  | "release_ready"
+  | "rejected"
   | "superseded";
 
 /** `stackspan_core::dispatch::Job`: one dispatch of a plan node's workflow. */
@@ -225,6 +273,8 @@ export type ApiError = {
   message: string;
   issues?: PolicyIssue[];
   current_version?: number | null;
+  /** For `gate_blocked`: what keeps the run from release. */
+  blockers?: string[];
 };
 
 /**
@@ -267,6 +317,8 @@ export const api = {
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/collect`, { method: "POST", body: {} }),
   analyzeRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/analyze`, { method: "POST", body: {} }),
+  decideRun: (repositoryId: number, runId: string, decision: { approve: boolean; head_sha: string; plan_revision: number; note?: string }) =>
+    call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/decision`, { method: "POST", body: decision }),
   run: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}`),
   events: (repositoryId: number) =>

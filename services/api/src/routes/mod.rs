@@ -52,6 +52,14 @@ pub fn router(state: AppState) -> Router {
             post(runs::collect),
         )
         .route(
+            "/repositories/{id}/runs/{run_id}/decision",
+            post(runs::decide),
+        )
+        .route(
+            "/repositories/{id}/runs/{run_id}/manifest",
+            get(runs::manifest),
+        )
+        .route(
             "/repositories/{id}/policies",
             get(policies::list).post(policies::create),
         )
@@ -263,6 +271,244 @@ mod tests {
             started,
             [("build", Some(901)), ("dependency_scan", Some(902))]
         );
+    }
+
+    /// A run whose checks all finished: `nodes` planned, each succeeded.
+    async fn finished_run(state: &AppState, number: u64, nodes: &[&str]) -> String {
+        use serde_json::json;
+
+        let sha = "a".repeat(40);
+        let received = state
+            .store
+            .record_pull_request(crate::webhook::PullRequestEvent {
+                repository_id: 7,
+                repository: "octo/app".into(),
+                number,
+                action: "opened".into(),
+                title: "Orders".into(),
+                head_sha: sha.clone(),
+                head_ref: format!("feature/{number}"),
+                sender: "octo".into(),
+                installation_id: 42,
+                default_branch: "main".into(),
+                before_sha: None,
+            })
+            .await
+            .unwrap();
+        let plan: stackspan_core::plan::CompiledPlan = serde_json::from_value(json!({
+            "revision": 1, "policy_version": null, "summary": "s", "planner": "policy",
+            "corrections": [], "estimated_minutes": 10, "within_limits": true,
+            "nodes": nodes.iter().map(|id| json!({ "id": id, "depends_on": [], "origin": { "kind": "required" }, "reason": "r" })).collect::<Vec<_>>()
+        }))
+        .unwrap();
+        let jobs: Vec<stackspan_core::dispatch::Job> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let artifacts = if *id == "build" {
+                    json!([{ "id": 1, "name": format!("build-{sha}"), "digest": "sha256:abc", "size_in_bytes": 10, "expired": false }])
+                } else {
+                    json!([])
+                };
+                serde_json::from_value(json!({
+                    "node_id": id, "attempt": 1, "workflow": "stackspan-ci.yml", "status": "succeeded",
+                    "workflow_run_id": 900 + i, "html_url": "https://github.com/octo/app/actions/runs/900",
+                    "dispatched_at": 1, "error": null,
+                    "evidence": { "conclusion": "success", "workflow_sha": "f".repeat(40), "run_attempt": 1,
+                                  "artifacts": artifacts, "collected_at": 2 }
+                }))
+                .unwrap()
+            })
+            .collect();
+        state
+            .store
+            .transition(
+                7,
+                &received.run_id,
+                &[crate::store::RunState::Queued],
+                &|run| {
+                    run.analysis = Some(stackspan_core::change_analysis::analyze(&[], 0));
+                    run.plan = Some(plan.clone());
+                    run.jobs = jobs.clone();
+                    run.status = crate::store::RunState::Executing;
+                },
+            )
+            .await
+            .unwrap();
+        // Nothing is running, so collecting settles it through the gate.
+        crate::collector::collect(state, 7, &received.run_id, None)
+            .await
+            .unwrap();
+        received.run_id
+    }
+
+    #[tokio::test]
+    async fn only_a_maintainer_approves_and_only_what_the_gate_passed() {
+        use serde_json::json;
+        use sha2::Digest;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let github = MockServer::start().await;
+        let base = url::Url::parse(&format!("{}/", github.uri())).unwrap();
+        let state = state_with(Some(
+            GitHubClient::with_base_urls(base.clone(), base).unwrap(),
+        ));
+        let app = router(state.clone());
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+            .mount(&github)
+            .await;
+        for (login, role) in [("octo", "admin"), ("writer", "write")] {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/repos/octo/app/collaborators/{login}/permission"
+                )))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "permission": role, "role_name": role })),
+                )
+                .mount(&github)
+                .await;
+        }
+        for number in [5, 6] {
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/octo/app/pulls/{number}")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(
+                        json!({ "state": "open", "head": { "sha": "a".repeat(40) } }),
+                    ),
+                )
+                .mount(&github)
+                .await;
+        }
+        let cookie = |login: &str| {
+            format!(
+                "stackspan_session={}",
+                session_key().encode(&OnboardingSession::new(
+                    42,
+                    7,
+                    "octo/app".into(),
+                    "main".into(),
+                    login.into()
+                ))
+            )
+        };
+        let (maintainer, writer) = (cookie("octo"), cookie("writer"));
+
+        let ready = finished_run(
+            &state,
+            5,
+            &[
+                "build",
+                "unit_tests",
+                "dependency_scan",
+                "deploy_preview",
+                "preview_health",
+            ],
+        )
+        .await;
+        let uri = format!("/repositories/7/runs/{ready}");
+        let run = json_body(get(app.clone(), &uri, Some(&maintainer)).await).await["run"].clone();
+        assert_eq!(run["status"], "awaiting_approval", "{run}");
+        assert_eq!(run["gate"]["ready"], true);
+
+        let decide = |cookie: String, body: serde_json::Value| {
+            let (app, uri) = (app.clone(), format!("{uri}/decision"));
+            async move { post(&app, &uri, &cookie, body).await }
+        };
+        let approve = json!({ "approve": true, "head_sha": "a".repeat(40), "plan_revision": 1, "note": "Looks good" });
+
+        // No manifest before a decision.
+        let early = get(app.clone(), &format!("{uri}/manifest"), Some(&maintainer)).await;
+        assert_eq!(early.status(), StatusCode::NOT_FOUND);
+        // Write access isn't enough.
+        let refused = decide(writer.clone(), approve.clone()).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(
+            json_body(refused).await["message"]
+                .as_str()
+                .unwrap()
+                .contains("the write role")
+        );
+        // An approval is for what the person saw.
+        let stale = decide(
+            maintainer.clone(),
+            json!({ "approve": true, "head_sha": "a".repeat(40), "plan_revision": 2 }),
+        )
+        .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(stale).await["error"], "run_changed");
+
+        let approved = decide(maintainer.clone(), approve.clone()).await;
+        assert_eq!(approved.status(), StatusCode::OK);
+        let run = json_body(approved).await["run"].clone();
+        assert_eq!(run["status"], "release_ready");
+        let decision = &run["decision"];
+        assert_eq!(
+            (decision["by"].as_str(), decision["approved"].as_bool()),
+            (Some("octo"), Some(true))
+        );
+        assert_eq!(decision["binding"]["build_digest"], "sha256:abc");
+        assert_eq!(decision["binding"]["preview_workflow_run_id"], 904);
+        assert_eq!(decision["manifest"]["note"], "Looks good");
+
+        // The manifest is served byte for byte as its digest says.
+        let manifest = get(app.clone(), &format!("{uri}/manifest"), Some(&maintainer)).await;
+        assert_eq!(manifest.status(), StatusCode::OK);
+        let header = manifest.headers()["x-stackspan-manifest-digest"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(manifest.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let digest = format!("sha256:{:x}", sha2::Sha256::digest(&bytes));
+        assert_eq!(
+            (header.as_str(), &decision["manifest_digest"]),
+            (digest.as_str(), &json!(digest))
+        );
+
+        // Decided once.
+        let again = decide(maintainer.clone(), approve.clone()).await;
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(again).await["error"], "not_awaiting_decision");
+
+        // The plan left out dependency_scan, which the policy requires: every
+        // planned check passed, and the gate still blocks.
+        let short = finished_run(
+            &state,
+            6,
+            &["build", "unit_tests", "deploy_preview", "preview_health"],
+        )
+        .await;
+        let uri = format!("/repositories/7/runs/{short}");
+        let run = json_body(get(app.clone(), &uri, Some(&maintainer)).await).await["run"].clone();
+        assert_eq!(run["status"], "blocked");
+        assert_eq!(
+            run["gate"]["checks"][2]["blocker"],
+            "no result: it never ran"
+        );
+        let blocked = post(
+            &app,
+            &format!("{uri}/decision"),
+            &maintainer,
+            approve.clone(),
+        )
+        .await;
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        let rejected = post(
+            &app,
+            &format!("{uri}/decision"),
+            &maintainer,
+            json!({ "approve": false, "head_sha": "a".repeat(40), "plan_revision": 1 }),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::OK);
+        let run = json_body(rejected).await["run"].clone();
+        assert_eq!(run["status"], "rejected");
+        assert_eq!(run["decision"]["manifest"], serde_json::Value::Null);
     }
 
     #[tokio::test]

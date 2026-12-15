@@ -269,6 +269,62 @@ impl GitHubClient {
         })
     }
 
+    /// The pull request's current head commit and whether it's still open.
+    pub async fn pull_request_head(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        number: u64,
+    ) -> Result<PullRequestHead, GitHubError> {
+        #[derive(Deserialize)]
+        struct Pull {
+            state: String,
+            head: Head,
+        }
+        #[derive(Deserialize)]
+        struct Head {
+            sha: String,
+        }
+        let (owner, name) = split_full_name(full_name)?;
+        let Pull { state, head } = self
+            .get(
+                &token.0,
+                &format!("repos/{owner}/{name}/pulls/{number}"),
+                1,
+                1,
+            )
+            .await?;
+        Ok(PullRequestHead {
+            sha: head.sha.to_ascii_lowercase(),
+            open: state == "open",
+        })
+    }
+
+    /// `login`'s role on the repository: `admin`, `maintain`, `write`,
+    /// `triage`, `read`, or a custom role's name. A non-collaborator is a 404.
+    pub async fn repository_role(
+        &self,
+        token: &InstallationToken,
+        full_name: &str,
+        login: &str,
+    ) -> Result<String, GitHubError> {
+        #[derive(Deserialize)]
+        struct Permission {
+            role_name: String,
+        }
+        let (owner, name) = split_full_name(full_name)?;
+        let valid = (1..=39).contains(&login.len())
+            && login
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !valid {
+            return Err(GitHubError::InvalidLogin(login.to_owned()));
+        }
+        let path = format!("repos/{owner}/{name}/collaborators/{login}/permission");
+        let Permission { role_name } = self.get(&token.0, &path, 1, 1).await?;
+        Ok(role_name)
+    }
+
     /// The files changed from `base` to `head` (`GET …/compare/{base}...{head}`),
     /// at most `limit` (GitHub sends up to 300). Both must be full commit SHAs.
     pub async fn compare_files(
@@ -752,6 +808,13 @@ pub struct PullRequestFiles {
     pub head_sha: String,
     pub changed_files: u64,
     pub files: Vec<PullRequestFile>,
+}
+
+/// A pull request's head as GitHub has it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestHead {
+    pub sha: String,
+    pub open: bool,
 }
 
 /// The files between two commits.

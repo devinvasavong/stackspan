@@ -88,6 +88,8 @@ pub async fn dispatch_ready(
 
     let jobs = start_jobs(state, &run, installation_id.unwrap_or(run.installation_id)).await;
     let outcome = summarize(&jobs);
+    // Adopted runs may already be finished, so the run can settle here.
+    let policy = crate::collector::planned_policy(state, &run).await?;
     let finished = state
         .store
         .transition(
@@ -106,7 +108,7 @@ pub async fn dispatch_ready(
                     Ok(()) => {
                         run.status = RunState::Executing;
                         run.dispatch_error = None;
-                        crate::collector::settle(run);
+                        crate::collector::settle(run, &policy);
                     }
                     Err(message) => {
                         run.status = RunState::DispatchFailed;

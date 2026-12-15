@@ -235,11 +235,21 @@ pub enum RunState {
     Executing,
     /// No job could be started; `dispatch_error` says why. Can be retried.
     DispatchFailed,
-    /// Every planned check succeeded, by GitHub's own results (FR-08). Not
-    /// yet release-ready: policy evaluation and approval come after.
+    /// Every planned check succeeded, by GitHub's own results (FR-08). Runs
+    /// settled before the release gate existed; a decision re-evaluates them.
     ChecksPassed,
     /// Nothing more can run, and some check failed or didn't count.
     ChecksFailed,
+    /// The checks passed and the release gate is satisfied (FR-11); waiting
+    /// for a maintainer's decision (FR-13).
+    AwaitingApproval,
+    /// The planned checks passed, but the release gate found something the
+    /// policy requires that they don't cover. `gate` says what.
+    Blocked,
+    /// A maintainer approved; `decision` holds the evidence manifest (FR-14).
+    ReleaseReady,
+    /// A maintainer rejected it.
+    Rejected,
     /// A newer commit on the same pull request replaced this one.
     Superseded,
 }
@@ -290,11 +300,33 @@ pub struct StoredRun {
     /// Who is dispatching, while `Dispatching` (see dispatcher.rs).
     #[serde(default)]
     pub dispatch_claim: Option<DispatchClaim>,
+    /// The release gate's latest verdict, once the checks settled (FR-11).
+    #[serde(default)]
+    pub gate: Option<stackspan_core::release::Gate>,
+    /// A maintainer's approval or rejection (FR-13).
+    #[serde(default)]
+    pub decision: Option<Decision>,
     /// Bumped by every `transition`, which saves only if nobody else saved
     /// in between: a run can return to the same status (executing →
     /// dispatching → executing), so the status alone can't detect that.
     #[serde(default)]
     pub version: u64,
+}
+
+/// A maintainer's decision on a run, bound to exactly what they saw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub approved: bool,
+    /// GitHub login.
+    pub by: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    pub note: Option<String>,
+    pub binding: stackspan_core::release::Binding,
+    /// The release-ready record, for an approval.
+    pub manifest: Option<stackspan_core::release::Manifest>,
+    /// `sha256:…` of the manifest as served, for an approval.
+    pub manifest_digest: Option<String>,
 }
 
 /// A dispatch in progress. Only the claim's holder may finish it; a claim
@@ -337,6 +369,8 @@ impl StoredRun {
             collect_error: None,
             revisions: Vec::new(),
             dispatch_claim: None,
+            gate: None,
+            decision: None,
             version: 0,
         }
     }
@@ -1371,6 +1405,10 @@ fn status_name(status: RunState) -> &'static str {
         RunState::DispatchFailed => "dispatch_failed",
         RunState::ChecksPassed => "checks_passed",
         RunState::ChecksFailed => "checks_failed",
+        RunState::AwaitingApproval => "awaiting_approval",
+        RunState::Blocked => "blocked",
+        RunState::ReleaseReady => "release_ready",
+        RunState::Rejected => "rejected",
     }
 }
 
