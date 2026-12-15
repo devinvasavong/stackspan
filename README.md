@@ -182,3 +182,7 @@ For anything shared or long-lived, configure a secured remote Terraform backend 
 **Not built** (PRD P1 and P2): repair proposals, notifications, a measured comparison with a fixed pipeline, production deployment, and providers other than GitHub Actions.
 
 Never let model output choose arbitrary commands, workflows, repositories, credentials, or deployment targets. Treat repository content and job logs as untrusted input.
+
+## License
+
+Stackspan is source-available under the [PolyForm Noncommercial License 1.0.0](./LICENSE.md). You may read, run and change it for any noncommercial purpose, such as personal projects, study, research, or use by a charity, school or public body. Commercial use is not permitted. To ask about a commercial license, contact [Devin Vasavong](https://github.com/devinvasavong).
