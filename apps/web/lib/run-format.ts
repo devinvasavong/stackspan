@@ -43,7 +43,9 @@ export function runProgress(run: LiveRun): string {
     case "analysis_failed":
       return "Couldn't read the changes";
     case "planned":
-      return `${checks(total)} planned · about ${run.plan?.estimated_minutes ?? 0} min`;
+      return run.waiting
+        ? "Waiting for a free slot"
+        : `${checks(total)} planned · about ${run.plan?.estimated_minutes ?? 0} min`;
     case "dispatching":
     case "executing":
       return `${passed} of ${checks(total)} passed`;
@@ -65,6 +67,10 @@ export function runProgress(run: LiveRun): string {
       return `Approved by ${run.decision?.by ?? "a maintainer"}`;
     case "rejected":
       return `Rejected by ${run.decision?.by ?? "a maintainer"}`;
+    case "limit_reached":
+      return run.limit?.kind === "execution_time"
+        ? `Stopped at its ${run.limit.limit}-minute limit`
+        : "Stopped: today's check budget is used up";
     case "superseded":
       return "Replaced by a newer commit";
   }

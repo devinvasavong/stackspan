@@ -250,6 +250,8 @@ pub enum RunState {
     ReleaseReady,
     /// A maintainer rejected it.
     Rejected,
+    /// An operational limit stopped it (FR-17); `limit` says which.
+    LimitReached,
     /// A newer commit on the same pull request replaced this one.
     Superseded,
 }
@@ -309,6 +311,12 @@ pub struct StoredRun {
     /// The audit history, oldest first (FR-15; see audit.rs).
     #[serde(default)]
     pub events: Vec<crate::audit::RunEvent>,
+    /// While `Planned`: why it hasn't started (FR-17).
+    #[serde(default)]
+    pub waiting: Option<crate::limits::Waiting>,
+    /// When `LimitReached`: the limit that stopped it.
+    #[serde(default)]
+    pub limit: Option<crate::limits::LimitHit>,
     /// Bumped by every `transition`, which saves only if nobody else saved
     /// in between: a run can return to the same status (executing →
     /// dispatching → executing), so the status alone can't detect that.
@@ -382,6 +390,8 @@ impl StoredRun {
                     head_sha: event.head_sha.clone(),
                 },
             )],
+            waiting: None,
+            limit: None,
             version: 0,
         }
     }
@@ -602,6 +612,7 @@ pub struct MemoryStore {
     /// Repository id → runs, oldest first.
     runs: Mutex<HashMap<u64, Vec<StoredRun>>>,
     events: Mutex<HashMap<u64, ReceivedEvent>>,
+    slots: Mutex<HashMap<u64, Slots>>,
 }
 
 impl MemoryStore {
@@ -935,6 +946,131 @@ impl DynamoStore {
                 })
             }
             Err(err) => Err(unavailable("save a policy version", &err)),
+        }
+    }
+}
+
+/// The runs holding a repository's concurrency slots (FR-17; see
+/// limits.rs). `version` makes every change a compare-and-swap.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slots {
+    pub held: Vec<Slot>,
+    #[serde(skip)]
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    pub run_id: String,
+    /// Seconds since 1970, when the run took the slot.
+    pub at: u64,
+}
+
+impl Store {
+    pub async fn slots(&self, repository_id: u64) -> Result<Slots, StoreError> {
+        match self {
+            Self::Memory(store) => Ok(store
+                .slots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&repository_id)
+                .cloned()
+                .unwrap_or_default()),
+            Self::DynamoDb(store) => store.slots(repository_id).await,
+        }
+    }
+
+    /// Saves `slots` only if nobody saved since they were read (their
+    /// `version`). False when someone did: read again and decide again.
+    pub async fn save_slots(&self, repository_id: u64, slots: &Slots) -> Result<bool, StoreError> {
+        match self {
+            Self::Memory(store) => {
+                let mut all = store.slots.lock().unwrap_or_else(PoisonError::into_inner);
+                let current = all.entry(repository_id).or_default();
+                if current.version != slots.version {
+                    return Ok(false);
+                }
+                *current = Slots {
+                    held: slots.held.clone(),
+                    version: slots.version + 1,
+                };
+                Ok(true)
+            }
+            Self::DynamoDb(store) => store.save_slots(repository_id, slots).await,
+        }
+    }
+}
+
+const SLOTS_KEY: &str = "SLOTS";
+
+impl DynamoStore {
+    async fn slots(&self, repository_id: u64) -> Result<Slots, StoreError> {
+        match self.slots_once(repository_id).await {
+            Err(StoreError::Unavailable) if self.recreated_table().await => {
+                self.slots_once(repository_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn slots_once(&self, repository_id: u64) -> Result<Slots, StoreError> {
+        let output = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("pk", partition_key(repository_id))
+            .key("sk", AttributeValue::S(SLOTS_KEY.into()))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|err| unavailable("read the concurrency slots", &err))?;
+        let Some(item) = output.item() else {
+            return Ok(Slots::default());
+        };
+        let parsed = (|| {
+            let held = serde_json::from_str(item.get("held")?.as_s().ok()?).ok()?;
+            let version = item.get("slots_version")?.as_n().ok()?.parse().ok()?;
+            Some(Slots { held, version })
+        })();
+        parsed.ok_or_else(|| {
+            eprintln!("DynamoDB: unreadable concurrency slots for repository {repository_id}");
+            StoreError::Unavailable
+        })
+    }
+
+    async fn save_slots(&self, repository_id: u64, slots: &Slots) -> Result<bool, StoreError> {
+        let held = serde_json::to_string(&slots.held).map_err(|_| StoreError::Unavailable)?;
+        let condition = if slots.version == 0 {
+            "attribute_not_exists(pk) OR slots_version = :v"
+        } else {
+            "slots_version = :v"
+        };
+        let saved = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .item("pk", partition_key(repository_id))
+            .item("sk", AttributeValue::S(SLOTS_KEY.into()))
+            .item("entity", AttributeValue::S("slots".into()))
+            .item("held", AttributeValue::S(held))
+            .item(
+                "slots_version",
+                AttributeValue::N((slots.version + 1).to_string()),
+            )
+            .condition_expression(condition)
+            .expression_attribute_values(":v", AttributeValue::N(slots.version.to_string()))
+            .send()
+            .await;
+        match saved {
+            Ok(_) => Ok(true),
+            Err(err)
+                if err
+                    .as_service_error()
+                    .is_some_and(|e| e.is_conditional_check_failed_exception()) =>
+            {
+                Ok(false)
+            }
+            Err(err) => Err(unavailable("save the concurrency slots", &err)),
         }
     }
 }
@@ -1428,6 +1564,7 @@ const ALL_STATES: &[RunState] = &[
     RunState::Blocked,
     RunState::ReleaseReady,
     RunState::Rejected,
+    RunState::LimitReached,
     RunState::Superseded,
 ];
 
@@ -1461,6 +1598,7 @@ fn status_name(status: RunState) -> &'static str {
         RunState::Blocked => "blocked",
         RunState::ReleaseReady => "release_ready",
         RunState::Rejected => "rejected",
+        RunState::LimitReached => "limit_reached",
     }
 }
 

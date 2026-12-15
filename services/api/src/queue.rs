@@ -213,6 +213,7 @@ mod tests {
             webhook_secret: None,
             planner: None,
             queue,
+            limits: Default::default(),
         }))
     }
 

@@ -150,17 +150,20 @@ pub async fn plan_run(
     let Some(planner) = planner else {
         return Some(compile(&ctx, None, "policy"));
     };
-    match planner.propose(&ctx, run, analysis).await {
-        Ok(proposal) => Some(compile(&ctx, Some(&proposal), &planner.model_id)),
+    // The call counts against the daily budget whether or not it works.
+    let mut plan = match planner.propose(&ctx, run, analysis).await {
+        Ok(proposal) => compile(&ctx, Some(&proposal), &planner.model_id),
         Err(why) => {
             let mut plan = compile(&ctx, None, "policy");
             plan.corrections.insert(
                 0,
                 format!("No model proposal: {why}. Planned from the policy alone."),
             );
-            Some(plan)
+            plan
         }
-    }
+    };
+    plan.model_calls = 1;
+    Some(plan)
 }
 
 /// Plans an analyzed run under the repository's newest saved policy (or the
@@ -181,9 +184,27 @@ pub async fn plan_and_save(
         Some(stored) => (stored.policy.clone(), Some(stored.version)),
         None => (PolicyDocument::starter(), None),
     };
-    let Some(mut plan) = plan_run(state.planner.as_ref(), &run, &policy, version).await else {
+    // The repository's daily model budget (FR-17): once it's spent, plans
+    // come from the policy alone, which costs nothing.
+    let budget = state.limits.model_calls_per_day;
+    let spent = state.planner.is_some()
+        && crate::limits::model_calls_today(
+            &state.store.runs(repository_id).await?,
+            crate::dispatcher::now(),
+        ) >= budget;
+    let planner = state.planner.as_ref().filter(|_| !spent);
+    let Some(mut plan) = plan_run(planner, &run, &policy, version).await else {
         return Ok(Some(run));
     };
+    if spent {
+        plan.corrections.insert(
+            0,
+            format!(
+                "This repository has used its {budget} model calls for today (UTC), so this \
+                 plan comes from the policy alone. The budget resets at midnight UTC."
+            ),
+        );
+    }
     if saved.is_none() {
         plan.corrections.insert(
             0,

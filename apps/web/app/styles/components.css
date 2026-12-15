@@ -386,7 +386,7 @@ a.list-title:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .segmented { display: inline-flex; max-inline-size: 100%; overflow-x: auto; padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-subtle); }
-.segmented a {
+.segmented a, .segmented button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -396,8 +396,9 @@ a.list-title:hover { text-decoration: underline; text-underline-offset: 3px; }
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
-.segmented a:hover { color: var(--color-text); }
-.segmented a[aria-current="page"] { background: var(--color-bg-surface); box-shadow: 0 0 0 1px var(--color-border); color: var(--color-text); }
+.segmented button { border: 0; background: none; font: inherit; cursor: pointer; }
+.segmented a:hover, .segmented button:hover { color: var(--color-text); }
+.segmented a[aria-current="page"], .segmented button[aria-pressed="true"] { background: var(--color-bg-surface); box-shadow: 0 0 0 1px var(--color-border); color: var(--color-text); }
 .segmented .count { color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 /* Narrow screens: fill the row and share it, so five filters fit at 360px. */
 @media (max-width: 480px) {

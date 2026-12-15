@@ -25,6 +25,7 @@ export const runState: Record<LiveRun["status"], { label: string; tone: Tone }> 
   blocked: { label: "Blocked", tone: "danger" },
   release_ready: { label: "Release-ready", tone: "success" },
   rejected: { label: "Rejected", tone: "danger" },
+  limit_reached: { label: "Limit reached", tone: "danger" },
   superseded: { label: "Superseded", tone: "neutral" },
 };
 
@@ -34,7 +35,7 @@ const filters: { key: string; label: string; statuses?: LiveRun["status"][] }[] 
   { key: "active", label: "Active", statuses: ["queued", "analyzed", "planned", "dispatching", "executing"] },
   { key: "approval", label: "Needs approval", statuses: ["awaiting_approval", "checks_passed"] },
   { key: "ready", label: "Release-ready", statuses: ["release_ready"] },
-  { key: "failed", label: "Failed", statuses: ["analysis_failed", "dispatch_failed", "checks_failed", "blocked", "rejected"] },
+  { key: "failed", label: "Failed", statuses: ["analysis_failed", "dispatch_failed", "checks_failed", "blocked", "rejected", "limit_reached"] },
   { key: "superseded", label: "Superseded", statuses: ["superseded"] },
 ];
 

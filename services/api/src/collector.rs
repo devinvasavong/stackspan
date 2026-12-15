@@ -56,13 +56,19 @@ pub async fn collect(
     let policy = planned_policy(state, &run).await?;
     let limits = policy.release.limits;
     let (max_revisions, max_minutes) = (limits.max_plan_revisions, limits.max_execution_minutes);
+    // The server's caps hold whatever the policy says (FR-17).
+    let time_limit = crate::limits::execution_minutes(max_minutes, &state.limits);
+    let max_retries = limits
+        .max_transient_retries_per_node
+        .min(state.limits.max_retries_per_check);
     let (finished, problem) = read_results(
         state,
         &run,
         installation_id.unwrap_or(run.installation_id),
-        limits.max_transient_retries_per_node,
+        max_retries,
     )
     .await;
+    let at = now();
 
     let saved = state
         .store
@@ -82,11 +88,23 @@ pub async fn collect(
             run.collect_error = problem.clone();
             revise(run, max_revisions, max_minutes);
             settle(run, &policy);
+            if run.status == RunState::Executing
+                && let Some(hit) = crate::limits::out_of_time(run, time_limit, at)
+            {
+                run.status = RunState::LimitReached;
+                run.limit = Some(hit);
+            }
         })
         .await?;
     let run = match saved {
         Transition::Missing => return Ok(None),
-        Transition::Changed(run) | Transition::Unchanged(run) => run,
+        Transition::Changed(run) => {
+            if !crate::limits::is_active(run.status) {
+                crate::limits::start_next(state, repository_id).await;
+            }
+            run
+        }
+        Transition::Unchanged(run) => run,
     };
     // Results may have unblocked later checks.
     let unblocked = run.status == RunState::Executing
@@ -421,6 +439,15 @@ pub async fn retry(
         .run(repository_id, run_id)
         .await?
         .ok_or(RetryRefusal::NotFound)?;
+    let minutes = crate::limits::execution_minutes(
+        planned_policy(state, &run)
+            .await?
+            .release
+            .limits
+            .max_execution_minutes,
+        &state.limits,
+    );
+    let at = now();
     let refusal = |run: &StoredRun| -> Option<String> {
         if !RETRYABLE_RUNS.contains(&run.status) {
             return Some("Only a check in a run that is still running or has stopped on a failure can be retried.".into());
@@ -443,10 +470,25 @@ pub async fn retry(
         if job.attempt >= MAX_ATTEMPTS {
             return Some(format!("That check has already run {MAX_ATTEMPTS} times."));
         }
+        if crate::limits::out_of_time(run, minutes, at).is_some() {
+            return Some(format!(
+                "This run has used its {minutes}-minute time limit. Push again to start a new run."
+            ));
+        }
         None
     };
     if let Some(why) = refusal(&run) {
         return Err(RetryRefusal::NotRetryable(why));
+    }
+    // A stopped run starts again: it needs a concurrency slot like a new one.
+    if !crate::limits::is_active(run.status)
+        && let crate::limits::Admission::Wait(waiting) =
+            crate::limits::acquire(state, repository_id, run_id, at).await?
+    {
+        return Err(RetryRefusal::NotRetryable(format!(
+            "{} Retry when one of them finishes.",
+            waiting.reason
+        )));
     }
     let login = login.to_owned();
     let saved = state

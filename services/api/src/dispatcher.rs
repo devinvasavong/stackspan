@@ -18,12 +18,16 @@ use std::collections::HashMap;
 use stackspan_core::dispatch::{Job, JobStatus, latest, next_attempt, ready, request};
 use stackspan_github::{GitHubError, InstallationToken, ListedRun};
 
+use crate::limits::{Admission, acquire, checks_today, is_active, over_check_budget, start_next};
 use crate::store::{DispatchClaim, RunState, StoreError, StoredRun, Transition};
 use crate::{AppState, GitHub};
 
 /// The API answers within 30 seconds and the worker stops at 120: a claim
 /// this old belongs to a dispatch that is no longer running.
 pub const CLAIM_LEASE_SECONDS: u64 = 300;
+
+/// States of a run that hasn't started any check.
+const NOT_STARTED: &[RunState] = &[RunState::Planned, RunState::DispatchFailed];
 
 /// States a dispatch may start from. `Executing` lets later stages start as
 /// results arrive (FR-08); `Dispatching` only once its claim is stale.
@@ -55,6 +59,30 @@ pub async fn dispatch_ready(
     // dispatch holds only once that claim is stale.
     let claim_id = new_claim_id();
     let at = now();
+    // A run that hasn't started needs one of the repository's concurrency
+    // slots first (FR-17); without one it waits, planned.
+    let Some(current) = state.store.run(repository_id, run_id).await? else {
+        return Ok(None);
+    };
+    let starting = matches!(current.status, RunState::Planned | RunState::DispatchFailed)
+        && current.plan.as_ref().is_some_and(|p| p.within_limits);
+    if starting && let Admission::Wait(waiting) = acquire(state, repository_id, run_id, at).await? {
+        let saved = state
+            .store
+            .transition(repository_id, run_id, NOT_STARTED, &move |run| {
+                let since = run.waiting.as_ref().map_or(waiting.since, |w| w.since);
+                run.status = RunState::Planned;
+                run.waiting = Some(crate::limits::Waiting {
+                    reason: format!("{} This run starts when one finishes.", waiting.reason),
+                    since,
+                });
+            })
+            .await?;
+        return Ok(match saved {
+            Transition::Changed(run) | Transition::Unchanged(run) => Some(run),
+            Transition::Missing => None,
+        });
+    }
     let claim = state
         .store
         .transition(repository_id, run_id, CLAIMABLE, &|run| {
@@ -64,6 +92,7 @@ pub async fn dispatch_ready(
             }
             if run.plan.as_ref().is_some_and(|p| p.within_limits) {
                 run.status = RunState::Dispatching;
+                run.waiting = None;
                 run.dispatch_claim = Some(DispatchClaim {
                     id: claim_id.clone(),
                     at,
@@ -85,6 +114,36 @@ pub async fn dispatch_ready(
         Transition::Changed(run) if !ours(&run) => return Ok(Some(run)),
         Transition::Changed(run) => run,
     };
+
+    // The repository's daily budget of GitHub Actions runs (FR-17).
+    let ready_now = run
+        .plan
+        .as_ref()
+        .map_or(0, |plan| ready(plan, &run.jobs).len() as u32);
+    let used = checks_today(&state.store.runs(repository_id).await?, at);
+    if let Some(hit) = over_check_budget(used, ready_now, &state.limits, at) {
+        let stopped = state
+            .store
+            .transition(
+                repository_id,
+                run_id,
+                &[RunState::Dispatching],
+                &move |run| {
+                    if run.dispatch_claim.as_ref().is_none_or(|c| c.id != claim_id) {
+                        return;
+                    }
+                    run.dispatch_claim = None;
+                    run.status = RunState::LimitReached;
+                    run.limit = Some(hit.clone());
+                },
+            )
+            .await?;
+        start_next(state, repository_id).await;
+        return Ok(match stopped {
+            Transition::Changed(run) | Transition::Unchanged(run) => Some(run),
+            Transition::Missing => None,
+        });
+    }
 
     let jobs = start_jobs(state, &run, installation_id.unwrap_or(run.installation_id)).await;
     let outcome = summarize(&jobs);
@@ -118,10 +177,15 @@ pub async fn dispatch_ready(
             },
         )
         .await?;
-    Ok(match finished {
-        Transition::Changed(run) | Transition::Unchanged(run) => Some(run),
-        Transition::Missing => None,
-    })
+    let run = match finished {
+        Transition::Changed(run) | Transition::Unchanged(run) => run,
+        Transition::Missing => return Ok(None),
+    };
+    // Settled or failed right away: its slot is free for the next run.
+    if !is_active(run.status) {
+        start_next(state, repository_id).await;
+    }
+    Ok(Some(run))
 }
 
 /// The run's jobs after trying every ready node once.

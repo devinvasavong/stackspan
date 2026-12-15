@@ -9,6 +9,7 @@ mod analysis;
 mod audit;
 mod collector;
 mod dispatcher;
+mod limits;
 mod onboarding;
 mod planner;
 mod queue;
@@ -49,6 +50,8 @@ pub struct Inner {
     pub planner: Option<planner::Planner>,
     /// Where work after a webhook's answer goes: SQS when deployed.
     pub queue: queue::Queue,
+    /// The server's operational limits (FR-17).
+    pub limits: limits::ServerLimits,
 }
 
 pub struct GitHub {
@@ -113,6 +116,7 @@ async fn main() -> Result<(), lambda_http::Error> {
             .map(String::into_bytes),
         planner: planner::Planner::from_env().await,
         queue: queue::Queue::from_env(on_lambda).await,
+        limits: limits::ServerLimits::from_env(),
     }));
 
     // The same binary is the queue's worker (see queue.rs): Terraform deploys

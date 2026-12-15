@@ -29,7 +29,9 @@ const kindLabels: Record<ChangeAnalysis["files"][number]["kind"], string> = {
 };
 
 /** One run from a pull request event (PRD §6.3), with its change analysis. */
-export function LiveRunDetail({ runId }: { runId: string }) {
+export type RunTab = "overview" | "changes" | "activity";
+
+export function LiveRunDetail({ runId, tab = "overview" }: { runId: string; tab?: RunTab }) {
   const [state, reload] = useRepository((session) => api.run(session.repository_id, runId));
   const [updated, setUpdated] = useState<LiveRun | null>(null);
   const current = state.kind === "ready" ? (updated?.id === runId ? updated : state.data.run) : null;
@@ -74,6 +76,25 @@ export function LiveRunDetail({ runId }: { runId: string }) {
       clearInterval(timer);
     };
   }, [executing, repositoryId, runId]);
+
+  // A run waiting for a concurrency slot starts when another run finishes:
+  // check every 15 seconds while the tab is visible, for up to an hour.
+  const waiting = current?.status === "planned" && !!current.waiting;
+  useEffect(() => {
+    if (!waiting || repositoryId === null) return;
+    let tries = 0;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      if (++tries > 240) clearInterval(timer);
+      const result = await api.run(repositoryId, runId);
+      if (!stopped && result.ok) setUpdated(result.data.run);
+    }, 15000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [waiting, repositoryId, runId]);
 
   if (state.kind === "loading") {
     return (
@@ -136,18 +157,58 @@ export function LiveRunDetail({ runId }: { runId: string }) {
 
       <RunNotice run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
 
-      <RunSummary run={run} pullUrl={pullUrl} />
+      <RunTabs run={run} tab={tab} />
 
-      <ReleaseGate run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
+      {tab === "overview" ? (
+        <>
+          <RunSummary run={run} pullUrl={pullUrl} />
+          <ReleaseGate run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
+          {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} revisions={run.revisions ?? []} />}
+        </>
+      ) : null}
 
-      {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} revisions={run.revisions ?? []} />}
+      {tab === "changes" ? (
+        run.analysis ? (
+          <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} baseRef={run.base_ref} />
+        ) : (
+          <Notice tone="info" title="No change analysis yet">
+            {run.analysis_error ?? "The changes are read before the plan is made."}
+          </Notice>
+        )
+      ) : null}
 
-      {run.analysis && (
-        <AnalysisView analysis={run.analysis} repository={run.repository} sha={run.head_sha} baseRef={run.base_ref} />
-      )}
-
-      <RunActivity run={run} />
+      {tab === "activity" ? <RunActivity run={run} /> : null}
     </>
+  );
+}
+
+/**
+ * One page per kind of detail, like Vercel's deployment tabs and GitLab's
+ * merge request tabs, so the run's facts, its changes and its full history
+ * don't stack into one long scroll. Links, so each tab has its own address.
+ */
+function RunTabs({ run, tab }: { run: LiveRun; tab: RunTab }) {
+  const tabs: { key: RunTab; label: string; count?: number }[] = [
+    { key: "overview", label: "Overview" },
+    { key: "changes", label: "Changes", count: run.analysis?.total_files },
+    { key: "activity", label: "Activity", count: run.events?.length },
+  ];
+  return (
+    <nav className="run-tabs" aria-label="Run">
+      {tabs.map((t) => (
+        <Link
+          key={t.key}
+          href={t.key === "overview" ? routes.run(run.id) : `${routes.run(run.id)}?tab=${t.key}`}
+          aria-current={tab === t.key ? "page" : undefined}
+          scroll={false}
+        >
+          {t.label}
+          {t.count !== undefined ? (
+            <span className="count">{t.count}</span>
+          ) : null}
+        </Link>
+      ))}
+    </nav>
   );
 }
 
@@ -293,6 +354,7 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
     setFailure(null);
     onUpdated(result.data.run);
     if (result.data.run.status === "executing") toast("Checks dispatched to GitHub Actions");
+    else if (result.data.run.waiting) toast("Still waiting for a free slot");
   }
 
   if (run.superseded_by) {
@@ -437,6 +499,17 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
       </Notice>
     );
   }
+  if (run.status === "limit_reached") {
+    const hit = run.limit;
+    return (
+      <Notice
+        tone="danger"
+        title={hit?.kind === "execution_time" ? `Stopped at its ${hit.limit}-minute time limit` : "Stopped: today's check budget is used up"}
+      >
+        {hit?.message ?? "An operational limit stopped this run. Push again to start a new run."}
+      </Notice>
+    );
+  }
   if (run.status === "checks_failed") {
     const stopped = [...latestJobs(run.jobs).values()].filter((j) => j.status === "failed" || j.status === "inconclusive");
     const refused = (run.revisions ?? []).filter((r) => r.added.length === 0);
@@ -480,6 +553,22 @@ function RunNotice({ run, repositoryId, onUpdated }: { run: LiveRun; repositoryI
         {failure ? <p className="field-error">{failure}</p> : null}
         Checks that wait on {stopped.length === 1 ? "it" : "them"} didn&apos;t run.
         {retryable.length === stopped.length ? " Retrying runs them afterwards." : retryable.length > 0 ? " Retry what can be retried, or push a fix to start a new run." : " Push a fix to start a new run."}
+      </Notice>
+    );
+  }
+  if (run.status === "planned" && run.waiting) {
+    return (
+      <Notice
+        tone="info"
+        title="Waiting for a free slot"
+        actions={
+          <button type="button" className="button" onClick={dispatch} aria-disabled={working || undefined}>
+            {working ? <span className="button-spinner" aria-hidden="true" /> : null}
+            {working ? "Checking…" : "Try now"}
+          </button>
+        }
+      >
+        {failure ?? run.waiting.reason} Nothing has started in GitHub Actions yet.
       </Notice>
     );
   }

@@ -17,6 +17,39 @@ use crate::planner::plan_and_save;
 use crate::release::{DecisionRequest, Refusal, decide as record_decision, manifest_bytes};
 use crate::store::{RunState, is_run_id};
 
+/// `GET /repositories/{id}/usage`: the server's operational limits and how
+/// much of each the repository is using (FR-17). Days are UTC.
+pub async fn usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(repository_id): Path<u64>,
+) -> Response {
+    use crate::limits::{checks_today, is_active, model_calls_today};
+    if let Err(response) = authorize(&state, &headers, repository_id) {
+        return response;
+    }
+    let Ok(runs) = state.store.runs(repository_id).await else {
+        return storage_unavailable();
+    };
+    let now = crate::dispatcher::now();
+    let waiting = runs
+        .iter()
+        .filter(|r| r.status == RunState::Planned && r.waiting.is_some())
+        .count();
+    Json(json!({
+        "limits": state.limits,
+        "usage": {
+            "active_runs": runs.iter().filter(|r| is_active(r.status)).count(),
+            "waiting_runs": waiting,
+            "checks_today": checks_today(&runs, now),
+            "model_calls_today": model_calls_today(&runs, now),
+            "model_enabled": state.planner.is_some(),
+            "resets_at": now - now % 86_400 + 86_400,
+        },
+    }))
+    .into_response()
+}
+
 pub async fn list(
     State(state): State<AppState>,
     headers: HeaderMap,

@@ -37,6 +37,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/webhooks/github", post(webhooks::receive))
         .route("/repositories/{id}/events", get(webhooks::last_event))
         .route("/repositories/{id}/runs", get(runs::list))
+        .route("/repositories/{id}/usage", get(runs::usage))
         .route("/repositories/{id}/runs/{run_id}", get(runs::show))
         .route(
             "/repositories/{id}/runs/{run_id}/analyze",
@@ -125,6 +126,13 @@ mod tests {
     }
 
     fn state_with(client: Option<GitHubClient>) -> AppState {
+        state_with_limits(client, Default::default())
+    }
+
+    fn state_with_limits(
+        client: Option<GitHubClient>,
+        limits: crate::limits::ServerLimits,
+    ) -> AppState {
         let github = client.map(|client| GitHub {
             config: GitHubAppConfig {
                 app_slug: "stackspan-dev".into(),
@@ -146,6 +154,7 @@ mod tests {
             webhook_secret: Some(WEBHOOK_SECRET.to_vec()),
             planner: None,
             queue: crate::queue::Queue::InProcess,
+            limits,
         }))
     }
 
@@ -314,7 +323,7 @@ mod tests {
                 serde_json::from_value(json!({
                     "node_id": id, "attempt": 1, "workflow": "stackspan-ci.yml", "status": "succeeded",
                     "workflow_run_id": 900 + i, "html_url": "https://github.com/octo/app/actions/runs/900",
-                    "dispatched_at": 1, "error": null,
+                    "dispatched_at": crate::dispatcher::now(), "error": null,
                     "evidence": { "conclusion": "success", "workflow_sha": "f".repeat(40), "run_attempt": 1,
                                   "artifacts": artifacts, "collected_at": 2 }
                 }))
@@ -580,7 +589,7 @@ mod tests {
         .unwrap();
         let job: stackspan_core::dispatch::Job = serde_json::from_value(json!({
             "node_id": "unit_tests", "attempt": 1, "workflow": "stackspan-ci.yml", "status": "dispatched",
-            "workflow_run_id": 950, "html_url": null, "dispatched_at": 1, "error": null, "evidence": null
+            "workflow_run_id": 950, "html_url": null, "dispatched_at": crate::dispatcher::now(), "error": null, "evidence": null
         }))
         .unwrap();
         state
@@ -599,6 +608,159 @@ mod tests {
             .await
             .unwrap();
         received.run_id
+    }
+
+    /// A run planned with one check, `unit_tests`, that hasn't started.
+    async fn planned_run(state: &AppState, number: u64) -> String {
+        let received = state
+            .store
+            .record_pull_request(crate::webhook::PullRequestEvent {
+                repository_id: 7,
+                repository: "octo/app".into(),
+                number,
+                action: "opened".into(),
+                title: "Orders".into(),
+                // Distinct commits, so runs made in the same millisecond
+                // still get distinct ids.
+                head_sha: format!("{number:0<40x}"),
+                head_ref: format!("feature/{number}"),
+                sender: "octo".into(),
+                installation_id: 42,
+                default_branch: "main".into(),
+                before_sha: None,
+            })
+            .await
+            .unwrap();
+        let plan: stackspan_core::plan::CompiledPlan = serde_json::from_value(serde_json::json!({
+            "revision": 1, "policy_version": null, "summary": "s", "planner": "policy",
+            "corrections": [], "estimated_minutes": 10, "within_limits": true,
+            "nodes": [{ "id": "unit_tests", "depends_on": [], "origin": { "kind": "required" }, "reason": "r" }]
+        }))
+        .unwrap();
+        state
+            .store
+            .transition(
+                7,
+                &received.run_id,
+                &[crate::store::RunState::Queued],
+                &|run| {
+                    run.analysis = Some(stackspan_core::change_analysis::analyze(&[], 0));
+                    run.plan = Some(plan.clone());
+                    run.status = crate::store::RunState::Planned;
+                },
+            )
+            .await
+            .unwrap();
+        received.run_id
+    }
+
+    #[tokio::test]
+    async fn operational_limits_hold_runs_back_and_stop_them() {
+        use crate::audit::EventKind;
+        use crate::limits::{Admission, LimitKind, ServerLimits, acquire};
+        use crate::store::RunState;
+
+        let state = state_with_limits(
+            None,
+            ServerLimits {
+                max_active_runs: 1,
+                checks_per_day: 1,
+                ..Default::default()
+            },
+        );
+        let now = crate::dispatcher::now();
+
+        // One slot, one run executing: a second run waits, planned.
+        let running = running_run(&state, 5).await;
+        let waiting = planned_run(&state, 6).await;
+        let run = crate::dispatcher::dispatch_ready(&state, 7, &waiting, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, RunState::Planned);
+        assert!(
+            run.waiting
+                .as_ref()
+                .unwrap()
+                .reason
+                .contains("its limit is 1")
+        );
+        assert!(matches!(
+            run.events.last().unwrap().kind,
+            EventKind::Waiting { .. }
+        ));
+        assert!(run.jobs.is_empty(), "nothing started");
+
+        // The running one finishes; the waiting one takes the slot, but
+        // today's one GitHub Actions run is spent, so it stops.
+        state
+            .store
+            .transition(7, &running, &[RunState::Executing], &|run| {
+                run.status = RunState::ChecksFailed;
+            })
+            .await
+            .unwrap();
+        let run = crate::dispatcher::dispatch_ready(&state, 7, &waiting, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, RunState::LimitReached);
+        let hit = run.limit.as_ref().unwrap();
+        assert_eq!(
+            (hit.kind, hit.limit, hit.used),
+            (LimitKind::ChecksPerDay, 1, 1)
+        );
+        assert!(run.waiting.is_none());
+        assert!(matches!(
+            run.events.last().unwrap().kind,
+            EventKind::LimitReached {
+                limit: LimitKind::ChecksPerDay,
+                ..
+            }
+        ));
+
+        // A slot is taken atomically: of two runs that haven't started,
+        // only the first gets it while it's fresh.
+        let first = planned_run(&state, 8).await;
+        let second = planned_run(&state, 9).await;
+        assert!(matches!(
+            acquire(&state, 7, &first, now).await.unwrap(),
+            Admission::Admitted
+        ));
+        assert!(matches!(
+            acquire(&state, 7, &second, now).await.unwrap(),
+            Admission::Wait(_)
+        ));
+        assert!(matches!(
+            acquire(&state, 7, &first, now).await.unwrap(),
+            Admission::Admitted
+        ));
+        // Taken and never used: after the lease, the slot frees itself.
+        assert!(matches!(
+            acquire(&state, 7, &second, now + 301).await.unwrap(),
+            Admission::Admitted
+        ));
+
+        // A run past its time limit stops, whatever its checks are doing.
+        let late = running_run(&state, 10).await;
+        state
+            .store
+            .transition(7, &late, &[RunState::Executing], &|run| {
+                run.jobs[0].dispatched_at = now - 61 * 60;
+            })
+            .await
+            .unwrap();
+        let run = crate::collector::collect(&state, 7, &late, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, RunState::LimitReached);
+        let hit = run.limit.as_ref().unwrap();
+        assert_eq!(
+            (hit.kind, hit.limit),
+            (LimitKind::ExecutionTime, 15),
+            "the policy's 15 minutes, under the server's 60"
+        );
     }
 
     #[tokio::test]

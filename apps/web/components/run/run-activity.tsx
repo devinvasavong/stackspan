@@ -1,8 +1,12 @@
+"use client";
+
 import Link from "next/link";
+import { Fragment, useMemo, useState } from "react";
 import type { LiveRun, RunEvent } from "@/lib/api";
 import { routes } from "@/lib/routes";
 import { conditionLabels, failureLabels, toolLabels } from "@/lib/run-format";
 import type { Tone } from "@/lib/status";
+import { IconCheck, IconClock, IconRefresh, IconSearch, IconX } from "../icons";
 import { triggerLabel } from "./live-runs";
 
 const tool = (id: string) => toolLabels[id] ?? id;
@@ -72,39 +76,135 @@ function describe(e: RunEvent, repository: string): { text: React.ReactNode; ton
       return { text: `Refused: ${e.action}`, tone: "danger", detail: e.reason };
     case "superseded":
       return { text: <>Superseded by <Link className="text-link" href={routes.run(e.by_run)}>a newer commit&apos;s run</Link></>, tone: "neutral" };
+    case "waiting":
+      return { text: "Waiting for a free slot", tone: "pending", detail: e.reason };
+    case "limit_reached":
+      return {
+        text: e.limit === "execution_time" ? "Stopped at its time limit" : "Stopped: today's check budget is used up",
+        tone: "danger",
+        detail: e.reason,
+      };
   }
 }
 
-/** The run's audit history (FR-15), oldest first: what happened, who asked, what was refused. */
+type Filter = "all" | "checks" | "people" | "problems";
+
+const filterLabels: Record<Filter, string> = { all: "All", checks: "Checks", people: "People", problems: "Problems" };
+
+const CHECK_KINDS = new Set<RunEvent["kind"]>(["dispatched", "dispatch_failed", "result", "retry_requested"]);
+
+const clock = (seconds: number) =>
+  new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date(seconds * 1000));
+const day = (seconds: number) => new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(seconds * 1000));
+
+/** Words to search an event by: every value it carries, and the checks' names. */
+function searchText(e: RunEvent) {
+  const values = Object.values(e).flatMap((v) => (Array.isArray(v) ? v : [v]));
+  return values
+    .filter((v) => v !== null && v !== undefined)
+    .map((v) => (typeof v === "string" ? `${v} ${toolLabels[v] ?? ""}` : String(v)))
+    .join(" ")
+    .toLowerCase();
+}
+
+function Glyph({ tone }: { tone: Tone }) {
+  if (tone === "success") return <IconCheck size={14} />;
+  if (tone === "danger") return <IconX size={14} />;
+  if (tone === "progress") return <IconRefresh size={14} />;
+  if (tone === "pending") return <IconClock size={14} />;
+  return <span className="log-dot" />;
+}
+
+/**
+ * The run's audit history (FR-15), read like a deployment log in Vercel or
+ * GitLab's system notes: one dense row per event, oldest first, with the time
+ * in a fixed column. Filters and search narrow it; problems are tinted.
+ */
 export function RunActivity({ run }: { run: LiveRun }) {
-  const events = run.events ?? [];
-  if (events.length === 0) return null;
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const rows = useMemo(
+    () => (run.events ?? []).map((e, i) => ({ e, i, ...describe(e, run.repository), search: searchText(e) })),
+    [run.events, run.repository],
+  );
+  const matches = (f: Filter) => (r: (typeof rows)[number]) =>
+    f === "all" ||
+    (f === "checks" && CHECK_KINDS.has(r.e.kind)) ||
+    (f === "people" && r.e.actor !== null) ||
+    (f === "problems" && r.tone === "danger");
+  const counts = Object.fromEntries((Object.keys(filterLabels) as Filter[]).map((f) => [f, rows.filter(matches(f)).length])) as Record<Filter, number>;
+  const needle = query.trim().toLowerCase();
+  const shown = rows.filter(matches(filter)).filter((r) => !needle || r.search.includes(needle));
+
+  if (rows.length === 0) {
+    return (
+      <section className="card" aria-labelledby="run-activity-title">
+        <header className="card-header">
+          <h2 className="card-title" id="run-activity-title">
+            Activity
+          </h2>
+        </header>
+        <p className="log-empty muted">Nothing recorded yet. Runs started before the audit history existed have none.</p>
+      </section>
+    );
+  }
+
+  let lastDay = "";
   return (
-    <section className="card" aria-labelledby="run-activity-title">
-      <header className="card-header">
+    <section className="card log" aria-labelledby="run-activity-title">
+      <header className="card-header log-toolbar">
         <h2 className="card-title" id="run-activity-title">
           Activity
         </h2>
-        <span className="muted card-header-meta">{plural(events.length, "event", "events")}</span>
+        <div className="segmented log-filters" role="group" aria-label="Show">
+          {(Object.keys(filterLabels) as Filter[]).map((f) => (
+            <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)}>
+              {filterLabels[f]} <span className="count">{counts[f]}</span>
+            </button>
+          ))}
+        </div>
+        <label className="log-search">
+          <span className="visually-hidden">Find in activity</span>
+          <IconSearch size={14} />
+          <input className="input" type="search" placeholder="Find in activity" value={query} onChange={(ev) => setQuery(ev.target.value)} />
+        </label>
       </header>
-      <ol className="activity">
-        {events.map((e, i) => {
-          const { text, tone, detail } = describe(e, run.repository);
-          return (
-            <li key={`${e.at}-${i}`} className="activity-item">
-              <span className={`activity-dot tone-${tone}`} aria-hidden="true" />
-              <div className="activity-main">
-                <p className="activity-text">{text}</p>
-                {detail ? <p className="activity-detail">{detail}</p> : null}
-              </div>
-              <div className="activity-meta">
-                <span>{e.actor ?? "Stackspan"}</span>
-                <time dateTime={new Date(e.at * 1000).toISOString()}>{time(e.at)}</time>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
+      <p className="visually-hidden" role="status">
+        {shown.length === rows.length ? "" : `Showing ${shown.length} of ${rows.length} events`}
+      </p>
+      {shown.length === 0 ? (
+        <p className="log-empty muted">No events match.</p>
+      ) : (
+        <ol className="log-rows">
+          {shown.map(({ e, i, text, tone, detail }) => {
+            const today = day(e.at);
+            const separator = today !== lastDay ? today : null;
+            lastDay = today;
+            return (
+              <Fragment key={`${e.at}-${i}`}>
+                {separator ? (
+                  <li className="log-day" aria-hidden="true">
+                    {separator}
+                  </li>
+                ) : null}
+                <li className={`log-row tone-${tone}`}>
+                  <time className="log-time" dateTime={new Date(e.at * 1000).toISOString()} title={time(e.at)}>
+                    {clock(e.at)}
+                  </time>
+                  <span className={`log-glyph tone-${tone}`} aria-hidden="true">
+                    <Glyph tone={tone} />
+                  </span>
+                  <div className="log-message">
+                    <span className="log-text">{text}</span>
+                    {detail ? <span className="log-detail">{detail}</span> : null}
+                  </div>
+                  <span className="log-actor">{e.actor ?? "Stackspan"}</span>
+                </li>
+              </Fragment>
+            );
+          })}
+        </ol>
+      )}
     </section>
   );
 }

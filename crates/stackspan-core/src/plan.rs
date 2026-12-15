@@ -157,6 +157,10 @@ pub struct CompiledPlan {
     /// False when even the required checks can't fit the time limit; the
     /// run must not start then.
     pub within_limits: bool,
+    /// Model calls spent on this plan (FR-17): 0 or 1. Zero for plans saved
+    /// before calls were counted.
+    #[serde(default)]
+    pub model_calls: u32,
 }
 
 /// Input from the run: the policy and the conditions its analysis triggered.
@@ -382,6 +386,7 @@ pub fn compile(ctx: &PlanContext, proposal: Option<&PlanProposal>, planner: &str
         corrections,
         estimated_minutes,
         within_limits,
+        model_calls: 0,
     }
 }
 

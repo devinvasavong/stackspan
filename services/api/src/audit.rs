@@ -101,6 +101,15 @@ pub enum EventKind {
     Superseded {
         by_run: String,
     },
+    /// The repository was at its concurrency limit, so the run waits.
+    Waiting {
+        reason: String,
+    },
+    /// An operational limit stopped the run (FR-17).
+    LimitReached {
+        limit: crate::limits::LimitKind,
+        reason: String,
+    },
 }
 
 impl RunEvent {
@@ -217,6 +226,27 @@ pub fn record(before: &StoredRun, after: &mut StoredRun, at: u64) {
                 },
             );
         }
+    }
+    if before.waiting.is_none()
+        && let Some(waiting) = &after.waiting
+    {
+        push(
+            None,
+            EventKind::Waiting {
+                reason: waiting.reason.clone(),
+            },
+        );
+    }
+    if before.limit.is_none()
+        && let Some(hit) = &after.limit
+    {
+        push(
+            None,
+            EventKind::LimitReached {
+                limit: hit.kind,
+                reason: hit.message.clone(),
+            },
+        );
     }
     if let Some(gate) = &after.gate
         && before.gate.as_ref().map(|g| g.evaluated_at) != Some(gate.evaluated_at)

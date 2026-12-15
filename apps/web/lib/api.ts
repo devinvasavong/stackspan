@@ -132,6 +132,40 @@ export type LiveRun = {
   decision?: Decision | null;
   /** The audit history, oldest first (`audit::RunEvent`). */
   events?: RunEvent[];
+  /** While planned: why it hasn't started (the repository is at its concurrency limit). */
+  waiting?: { reason: string; since: number } | null;
+  /** When limit_reached: the operational limit that stopped it. */
+  limit?: LimitHit | null;
+};
+
+/** `limits::LimitHit`: the operational limit that stopped a run (FR-17). */
+export type LimitHit = {
+  kind: "execution_time" | "checks_per_day";
+  limit: number;
+  used: number;
+  message: string;
+  /** Seconds since 1970. */
+  at: number;
+};
+
+/** `GET /repositories/{id}/usage`: the server's limits and today's use (UTC). */
+export type Usage = {
+  limits: {
+    max_active_runs: number;
+    max_execution_minutes: number;
+    max_retries_per_check: number;
+    checks_per_day: number;
+    model_calls_per_day: number;
+  };
+  usage: {
+    active_runs: number;
+    waiting_runs: number;
+    checks_today: number;
+    model_calls_today: number;
+    model_enabled: boolean;
+    /** Seconds since 1970: the next midnight UTC. */
+    resets_at: number;
+  };
 };
 
 /** One audit event (FR-15). `actor` is a GitHub login; null is Stackspan or GitHub. */
@@ -150,6 +184,8 @@ export type RunEvent = { at: number; actor: string | null } & (
   | { kind: "decided"; approved: boolean; manifest_digest: string | null }
   | { kind: "refused"; action: string; reason: string }
   | { kind: "superseded"; by_run: string }
+  | { kind: "waiting"; reason: string }
+  | { kind: "limit_reached"; limit: LimitHit["kind"]; reason: string }
 );
 
 /** Why the policy requires a check (`stackspan_core::release::Because`). */
@@ -218,6 +254,7 @@ export type RunStatus =
   | "blocked"
   | "release_ready"
   | "rejected"
+  | "limit_reached"
   | "superseded";
 
 /** `stackspan_core::dispatch::Job`: one dispatch of a plan node's workflow. */
@@ -340,6 +377,7 @@ export const api = {
   previewVariables: (repositoryId: number) => call<{ variables: VariablesCheck | null }>(`repositories/${repositoryId}/preview-target/variables`),
   session: () => call<Session>("session"),
   runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
+  usage: (repositoryId: number) => call<Usage>(`repositories/${repositoryId}/usage`),
   planRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/plan`, { method: "POST", body: {} }),
   dispatchRun: (repositoryId: number, runId: string) =>
