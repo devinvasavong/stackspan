@@ -1,9 +1,10 @@
+mod demo;
 mod emulator;
 mod github;
 mod policies;
 mod preview;
 mod runs;
-mod webhooks;
+pub mod webhooks;
 
 use axum::http::StatusCode;
 use axum::http::{Method, header};
@@ -26,6 +27,9 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/demo", get(demo::scenarios))
+        .route("/demo/runs", post(demo::launch_run))
+        .route("/demo/runs/{run_id}", get(demo::show_run))
         .route("/emulator", get(emulator::snapshot))
         .route("/emulator/tables/{table_name}/items", get(emulator::items))
         .route("/github/install", get(github::start_install))
@@ -133,6 +137,14 @@ mod tests {
         client: Option<GitHubClient>,
         limits: crate::limits::ServerLimits,
     ) -> AppState {
+        state_with_demo(client, limits, None)
+    }
+
+    fn state_with_demo(
+        client: Option<GitHubClient>,
+        limits: crate::limits::ServerLimits,
+        demo: Option<crate::demo::DemoConfig>,
+    ) -> AppState {
         let github = client.map(|client| GitHub {
             config: GitHubAppConfig {
                 app_slug: "stackspan-dev".into(),
@@ -155,6 +167,7 @@ mod tests {
             planner: None,
             queue: crate::queue::Queue::InProcess,
             limits,
+            demo,
         }))
     }
 
@@ -177,6 +190,7 @@ mod tests {
                 installation_id: 42,
                 default_branch: "main".into(),
                 before_sha: None,
+                rerun: false,
             })
             .await
             .unwrap();
@@ -302,6 +316,7 @@ mod tests {
                 installation_id: 42,
                 default_branch: "main".into(),
                 before_sha: None,
+                rerun: false,
             })
             .await
             .unwrap();
@@ -572,12 +587,13 @@ mod tests {
                 number,
                 action: "opened".into(),
                 title: "Orders".into(),
-                head_sha: "a".repeat(40),
+                head_sha: format!("{number:a<40x}"),
                 head_ref: format!("feature/{number}"),
                 sender: "octo".into(),
                 installation_id: 42,
                 default_branch: "main".into(),
                 before_sha: None,
+                rerun: false,
             })
             .await
             .unwrap();
@@ -628,6 +644,7 @@ mod tests {
                 installation_id: 42,
                 default_branch: "main".into(),
                 before_sha: None,
+                rerun: false,
             })
             .await
             .unwrap();
@@ -652,6 +669,163 @@ mod tests {
             .await
             .unwrap();
         received.run_id
+    }
+
+    #[tokio::test]
+    async fn visitors_launch_demo_scenarios_within_the_caps_and_see_them_sanitized() {
+        use crate::store::RunState;
+        use serde_json::{Value, json};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let github = MockServer::start().await;
+        let base = url::Url::parse(&format!("{}/", github.uri())).unwrap();
+        let state = state_with_demo(
+            Some(GitHubClient::with_base_urls(base.clone(), base).unwrap()),
+            crate::limits::ServerLimits {
+                max_active_runs: 1,
+                ..Default::default()
+            },
+            Some(crate::demo::DemoConfig {
+                repository: "octo/app".into(),
+                repository_id: 7,
+                // Found from GitHub at each launch.
+                installation_id: 0,
+                scenarios: vec![("a".into(), 5)],
+                launches_per_day: 2,
+            }),
+        );
+        let app = router(state.clone());
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+            .mount(&github)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/installation"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 42 })))
+            .mount(&github)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/pulls/5"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "state": "open", "title": "Demo A", "changed_files": 1,
+                "head": { "sha": "c".repeat(40), "ref": "demo/a-presentation" },
+                "base": { "ref": "main" }
+            })))
+            .mount(&github)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/octo/app/pulls/5/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "filename": "app/page.tsx", "status": "modified", "additions": 4, "deletions": 2 }
+            ])))
+            .mount(&github)
+            .await;
+        // Another run holds the repository's one slot, so a launched run
+        // stays in progress: planned, waiting.
+        running_run(&state, 9).await;
+
+        let send = |request: Request<Body>| {
+            let app = app.clone();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice::<Value>(&body).unwrap())
+            }
+        };
+        let launch = || {
+            Request::post("/demo/runs")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"scenario":"a"}"#))
+                .unwrap()
+        };
+
+        let (status, body) = send(launch()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let first = body["run"]["id"].as_str().unwrap().to_string();
+        assert_eq!(body["run"]["sender"], "demo visitor");
+        assert_eq!(body["run"]["installation_id"], 0);
+        assert_eq!(body["run"]["head_ref"], "demo/a-presentation");
+        assert_eq!(body["run"]["analysis"]["total_files"], 1);
+
+        // One at a time per scenario.
+        let (status, body) = send(launch()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["run_id"], first.as_str());
+
+        // Once it's over, the same commit runs again as a new run.
+        state
+            .store
+            .transition(
+                7,
+                &first,
+                &[RunState::Planned, RunState::Analyzed],
+                &|run| {
+                    run.status = RunState::ChecksFailed;
+                },
+            )
+            .await
+            .unwrap();
+        let (status, body) = send(launch()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let second = body["run"]["id"].as_str().unwrap().to_string();
+        assert_ne!(second, first);
+        assert_eq!(body["run"]["head_sha"], "c".repeat(40));
+
+        // Two launches a day, here.
+        state
+            .store
+            .transition(
+                7,
+                &second,
+                &[RunState::Planned, RunState::Analyzed],
+                &|run| {
+                    run.status = RunState::ChecksFailed;
+                },
+            )
+            .await
+            .unwrap();
+        let (status, body) = send(launch()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["error"], "demo_budget");
+
+        let (status, body) = send(Request::get("/demo").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["launches_today"], 2);
+        assert_eq!(body["scenarios"][0]["latest_run"]["id"], second.as_str());
+        assert_eq!(body["scenarios"][0]["running"], false);
+
+        let (status, body) = send(
+            Request::get(format!("/demo/runs/{first}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["run"]["status"], "superseded");
+        assert!(
+            body["run"]["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["actor"].is_null() || e["actor"] == "demo visitor"),
+            "no GitHub logins: {}",
+            body["run"]["events"]
+        );
+        let (status, _) = send(Request::get("/demo/runs/nope").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(
+            Request::post("/demo/runs")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"scenario":"z"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]

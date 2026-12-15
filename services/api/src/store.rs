@@ -623,7 +623,7 @@ impl MemoryStore {
         let previous = heads.get(&key).cloned();
         let received_at = now();
         let (run_id, superseded, new_run) = match previous {
-            Some((sha, run_id)) if sha == event.head_sha => (run_id, None, false),
+            Some((sha, run_id)) if sha == event.head_sha && !event.rerun => (run_id, None, false),
             previous => {
                 let run = StoredRun::start(&event, received_at);
                 let list = runs.entry(event.repository_id).or_default();
@@ -1245,7 +1245,9 @@ impl DynamoStore {
         let received_at = now();
 
         let (run_id, superseded, new_run) = match (&previous_sha, &previous_run) {
-            (Some(sha), Some(run_id)) if *sha == event.head_sha => (run_id.clone(), None, false),
+            (Some(sha), Some(run_id)) if *sha == event.head_sha && !event.rerun => {
+                (run_id.clone(), None, false)
+            }
             _ => {
                 let run = StoredRun::start(event, received_at);
                 self.put_run(&run, true).await?;
@@ -1698,6 +1700,7 @@ mod tests {
             installation_id: 1,
             default_branch: "main".into(),
             before_sha: None,
+            rerun: false,
         };
         let first_head = store
             .record_pull_request(event(&"a".repeat(40)))

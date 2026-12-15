@@ -47,6 +47,10 @@ pub struct PullRequestEvent {
     /// For a push (`synchronize`), the head commit before it.
     #[serde(default)]
     pub before_sha: Option<String>,
+    /// Start a new run even if this head already has one: a public demo
+    /// launch checks the same commit again.
+    #[serde(default)]
+    pub rerun: bool,
 }
 
 /// What a `pull_request` delivery means for Stackspan.
@@ -132,6 +136,7 @@ pub fn parse_pull_request(body: &[u8]) -> Option<PullRequestDelivery> {
         sender: payload.sender.login,
         installation_id: payload.installation.map_or(0, |i| i.id),
         before_sha,
+        rerun: false,
     })))
 }
 

@@ -13,7 +13,7 @@ use crate::AppState;
 use crate::analysis::analyze_run;
 use crate::planner::plan_and_save;
 use crate::queue::Task;
-use crate::store::RunState;
+use crate::store::{ReceivedEvent, RunState};
 use crate::webhook::{
     PullRequestDelivery, parse_pull_request, parse_workflow_run, signature_matches,
 };
@@ -85,48 +85,11 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
         Ok(received) => received,
         Err(_) => return storage_unavailable(),
     };
-    // A new run is analyzed now, within GitHub's wait. A failure is saved on
-    // the run (it can be retried from the dashboard); the event still counts.
-    let mut analysis = "unchanged";
-    if received.new_run
-        && let Ok(Some(run)) = state
-            .store
-            .run(received.event.repository_id, &received.run_id)
-            .await
-    {
-        let outcome =
-            analyze_run(state.github.as_ref(), received.event.installation_id, &run).await;
-        analysis = if outcome.is_ok() {
-            "analyzed"
-        } else {
-            "failed"
-        };
-        let analyzed = outcome.is_ok();
-        if state
-            .store
-            .finish_analysis(run.repository_id, &run.id, outcome)
-            .await
-            .is_err()
-        {
-            analysis = "not_saved";
-        } else if analyzed {
-            // Policy-only planning is instant, so it happens now. A model call
-            // can take seconds, and dispatch calls GitHub once per ready node:
-            // both happen in a task after GitHub gets its answer.
-            if state.planner.is_none()
-                && plan_and_save(&state, run.repository_id, &run.id)
-                    .await
-                    .is_ok()
-            {
-                analysis = "planned";
-            }
-            let task = Task::Advance {
-                repository_id: run.repository_id,
-                run_id: run.id.clone(),
-            };
-            state.enqueue(task, delivery).await;
-        }
-    }
+    let analysis = if received.new_run {
+        start_run(&state, &received, delivery).await
+    } else {
+        "unchanged"
+    };
     accepted(json!({
         "status": "recorded",
         "head_sha": received.event.head_sha,
@@ -134,6 +97,46 @@ pub async fn receive(State(state): State<AppState>, headers: HeaderMap, body: By
         "run_id": received.run_id,
         "analysis": analysis,
     }))
+}
+
+/// Analyzes a new run now, plans it when that's instant, and queues the
+/// rest (a model call, dispatch). Says how far it got. `dedup` names the
+/// cause, for the queue.
+pub async fn start_run(state: &AppState, received: &ReceivedEvent, dedup: &str) -> &'static str {
+    let Ok(Some(run)) = state
+        .store
+        .run(received.event.repository_id, &received.run_id)
+        .await
+    else {
+        return "not_saved";
+    };
+    // A failure is saved on the run (it can be retried from the dashboard).
+    let outcome = analyze_run(state.github.as_ref(), received.event.installation_id, &run).await;
+    let analyzed = outcome.is_ok();
+    if state
+        .store
+        .finish_analysis(run.repository_id, &run.id, outcome)
+        .await
+        .is_err()
+    {
+        return "not_saved";
+    }
+    if !analyzed {
+        return "failed";
+    }
+    // Policy-only planning is instant, so it happens now. A model call can
+    // take seconds, and dispatch calls GitHub once per ready node: both
+    // happen in a task after the caller gets its answer.
+    let planned = state.planner.is_none()
+        && plan_and_save(state, run.repository_id, &run.id)
+            .await
+            .is_ok();
+    let task = Task::Advance {
+        repository_id: run.repository_id,
+        run_id: run.id.clone(),
+    };
+    state.enqueue(task, dedup).await;
+    if planned { "planned" } else { "analyzed" }
 }
 
 /// A workflow run finished: find the Stackspan run that dispatched it and

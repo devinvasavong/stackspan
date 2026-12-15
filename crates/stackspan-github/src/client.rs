@@ -279,14 +279,30 @@ impl GitHubClient {
         #[derive(Deserialize)]
         struct Pull {
             state: String,
+            #[serde(default)]
+            title: String,
             head: Head,
+            #[serde(default)]
+            base: Option<Base>,
         }
         #[derive(Deserialize)]
         struct Head {
             sha: String,
+            #[serde(rename = "ref", default)]
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Base {
+            #[serde(rename = "ref")]
+            name: String,
         }
         let (owner, name) = split_full_name(full_name)?;
-        let Pull { state, head } = self
+        let Pull {
+            state,
+            title,
+            head,
+            base,
+        } = self
             .get(
                 &token.0,
                 &format!("repos/{owner}/{name}/pulls/{number}"),
@@ -297,6 +313,9 @@ impl GitHubClient {
         Ok(PullRequestHead {
             sha: head.sha.to_ascii_lowercase(),
             open: state == "open",
+            title,
+            head_ref: head.name,
+            base_ref: base.map(|b| b.name).unwrap_or_default(),
         })
     }
 
@@ -593,6 +612,33 @@ impl GitHubClient {
         Ok(contents)
     }
 
+    /// The app's installation on `full_name`, found as the app itself, so a
+    /// reinstall (which changes the id) needs no configuration change. A 404
+    /// means the app isn't installed there.
+    pub async fn repository_installation(
+        &self,
+        config: &GitHubAppConfig,
+        full_name: &str,
+    ) -> Result<u64, GitHubError> {
+        #[derive(Deserialize)]
+        struct Installation {
+            id: u64,
+        }
+        let (owner, name) = split_full_name(full_name)?;
+        let path = format!("repos/{owner}/{name}/installation");
+        let jwt = app_jwt(config)?;
+        let url = self.api_base.join(&path).expect("valid path");
+        let response = self.http.get(url).bearer_auth(jwt.expose()).send().await?;
+        if !response.status().is_success() {
+            return Err(GitHubError::Api {
+                status: response.status().as_u16(),
+                endpoint: path,
+            });
+        }
+        let Installation { id } = response.json().await?;
+        Ok(id)
+    }
+
     async fn repository_token(
         &self,
         config: &GitHubAppConfig,
@@ -865,6 +911,11 @@ pub struct PullRequestFiles {
 pub struct PullRequestHead {
     pub sha: String,
     pub open: bool,
+    pub title: String,
+    /// The pull request's branch.
+    pub head_ref: String,
+    /// The branch it would merge into.
+    pub base_ref: String,
 }
 
 /// The files between two commits.

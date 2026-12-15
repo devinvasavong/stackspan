@@ -214,6 +214,7 @@ mod tests {
             planner: None,
             queue,
             limits: Default::default(),
+            demo: None,
         }))
     }
 

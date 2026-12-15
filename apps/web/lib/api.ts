@@ -343,7 +343,24 @@ export type ApiError = {
   current_version?: number | null;
   /** For `gate_blocked`: what keeps the run from release. */
   blockers?: string[];
+  /** For `scenario_running`: the demo run to watch instead. */
+  run_id?: string;
 };
+
+/** `GET /demo`: the public demo's scenarios, each with its newest run (sanitized). */
+export type DemoListing = {
+  /** False when live launches can't run on this server; recordings still can be viewed. */
+  available: boolean;
+  repository?: string;
+  launches_today?: number;
+  launches_per_day?: number;
+  /** Seconds since 1970: the next midnight UTC. */
+  resets_at?: number;
+  scenarios: { id: string; pull_request: number; running: boolean; latest_run: LiveRun | null }[];
+};
+
+/** A saved real run, replayed in the demo when live launches can't run. */
+export type DemoRecording = { scenario: string; recorded_at: number; run: LiveRun };
 
 /**
  * Calls the API with the session cookie. The cookie is HttpOnly and belongs to
@@ -378,6 +395,9 @@ export const api = {
   session: () => call<Session>("session"),
   runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
   usage: (repositoryId: number) => call<Usage>(`repositories/${repositoryId}/usage`),
+  demo: () => call<DemoListing>("demo"),
+  launchDemo: (scenario: string) => call<{ run: LiveRun; progress: string }>("demo/runs", { method: "POST", body: { scenario } }),
+  demoRun: (runId: string) => call<{ run: LiveRun }>(`demo/runs/${encodeURIComponent(runId)}`),
   planRun: (repositoryId: number, runId: string) =>
     call<{ run: LiveRun }>(`repositories/${repositoryId}/runs/${encodeURIComponent(runId)}/plan`, { method: "POST", body: {} }),
   dispatchRun: (repositoryId: number, runId: string) =>

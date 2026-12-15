@@ -8,6 +8,7 @@ import { conditionLabels, failureLabels, toolLabels } from "@/lib/run-format";
 import type { Tone } from "@/lib/status";
 import { IconCheck, IconClock, IconRefresh, IconSearch, IconX } from "../icons";
 import { triggerLabel } from "./live-runs";
+import { useRunMode } from "./run-mode";
 
 const tool = (id: string) => toolLabels[id] ?? id;
 const list = (ids: string[]) => ids.map(tool).join(", ");
@@ -19,7 +20,11 @@ const time = (seconds: number) =>
   );
 
 /** One event as a sentence, a tone for its marker, and any detail line. */
-function describe(e: RunEvent, repository: string): { text: React.ReactNode; tone: Tone; detail?: string } {
+function describe(
+  e: RunEvent,
+  repository: string,
+  runHref: (id: string) => string = routes.run,
+): { text: React.ReactNode; tone: Tone; detail?: string } {
   const run = (id: number | null) =>
     id ? (
       <a className="text-link" href={`https://github.com/${repository}/actions/runs/${id}`} target="_blank" rel="noreferrer">
@@ -75,7 +80,7 @@ function describe(e: RunEvent, repository: string): { text: React.ReactNode; ton
     case "refused":
       return { text: `Refused: ${e.action}`, tone: "danger", detail: e.reason };
     case "superseded":
-      return { text: <>Superseded by <Link className="text-link" href={routes.run(e.by_run)}>a newer commit&apos;s run</Link></>, tone: "neutral" };
+      return { text: <>Superseded by <Link className="text-link" href={runHref(e.by_run)}>a newer run</Link></>, tone: "neutral" };
     case "waiting":
       return { text: "Waiting for a free slot", tone: "pending", detail: e.reason };
     case "limit_reached":
@@ -123,9 +128,10 @@ function Glyph({ tone }: { tone: Tone }) {
 export function RunActivity({ run }: { run: LiveRun }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
+  const { href } = useRunMode();
   const rows = useMemo(
-    () => (run.events ?? []).map((e, i) => ({ e, i, ...describe(e, run.repository), search: searchText(e) })),
-    [run.events, run.repository],
+    () => (run.events ?? []).map((e, i) => ({ e, i, ...describe(e, run.repository, href), search: searchText(e) })),
+    [run.events, run.repository, href],
   );
   const matches = (f: Filter) => (r: (typeof rows)[number]) =>
     f === "all" ||

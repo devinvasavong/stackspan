@@ -8,6 +8,7 @@ import { IconExternal } from "../icons";
 import { Notice } from "../ui/notice";
 import { Status } from "../ui/status";
 import { toast } from "../ui/toast";
+import { useRunMode } from "./run-mode";
 
 /** `release::NOTE_LIMIT` on the API. */
 const NOTE_LIMIT = 500;
@@ -41,6 +42,7 @@ export function ReleaseGate({
   repositoryId: number;
   onUpdated: (run: LiveRun) => void;
 }) {
+  const { readOnly } = useRunMode();
   const gate = run.gate ?? null;
   const decision = run.decision ?? null;
   if (!gate && !decision && run.status !== "checks_passed") return null;
@@ -125,7 +127,11 @@ export function ReleaseGate({
         {decision ? (
           <DecisionRecord run={run} decision={decision} repositoryId={repositoryId} />
         ) : decidable.includes(run.status) ? (
-          <DecisionForm run={run} repositoryId={repositoryId} onUpdated={onUpdated} />
+          readOnly ? (
+            <p className="muted">A maintainer of the sandbox repository approves or rejects this run. Visitors can&apos;t.</p>
+          ) : (
+            <DecisionForm run={run} repositoryId={repositoryId} onUpdated={onUpdated} />
+          )
         ) : null}
       </div>
     </section>
@@ -249,6 +255,7 @@ function DecisionForm({
 function DecisionRecord({ run, decision, repositoryId }: { run: LiveRun; decision: Decision; repositoryId: number }) {
   const b = decision.binding;
   const current = run.status === "release_ready" || run.status === "rejected";
+  const { readOnly } = useRunMode();
   const manifestUrl = apiUrl(`repositories/${repositoryId}/runs/${encodeURIComponent(run.id)}/manifest`);
   return (
     <div className="release-decision" aria-labelledby="decision-title">
@@ -297,7 +304,7 @@ function DecisionRecord({ run, decision, repositoryId }: { run: LiveRun; decisio
           </div>
         </dl>
       )}
-      {decision.approved && current && (
+      {decision.approved && current && !readOnly && (
         <div className="form-actions">
           <a className="button button-secondary" href={manifestUrl} download>
             Download manifest

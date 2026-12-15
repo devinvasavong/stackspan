@@ -162,6 +162,7 @@ export function triggerLabel(action: string) {
     synchronize: "Pushed",
     reopened: "Reopened",
     ready_for_review: "Ready for review",
+    demo: "Launched from the demo",
   };
   return labels[action] ?? action;
 }

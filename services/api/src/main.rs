@@ -8,6 +8,7 @@
 mod analysis;
 mod audit;
 mod collector;
+mod demo;
 mod dispatcher;
 mod limits;
 mod onboarding;
@@ -52,6 +53,8 @@ pub struct Inner {
     pub queue: queue::Queue,
     /// The server's operational limits (FR-17).
     pub limits: limits::ServerLimits,
+    /// The public demo's sandbox and scenarios (FR-16); `None` turns it off.
+    pub demo: Option<demo::DemoConfig>,
 }
 
 pub struct GitHub {
@@ -117,6 +120,7 @@ async fn main() -> Result<(), lambda_http::Error> {
         planner: planner::Planner::from_env().await,
         queue: queue::Queue::from_env(on_lambda).await,
         limits: limits::ServerLimits::from_env(),
+        demo: demo::DemoConfig::from_env(),
     }));
 
     // The same binary is the queue's worker (see queue.rs): Terraform deploys

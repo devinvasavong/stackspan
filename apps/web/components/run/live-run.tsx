@@ -17,6 +17,7 @@ import { toast } from "../ui/toast";
 import { runState, triggerLabel } from "./live-runs";
 import { ReleaseGate } from "./release-gate";
 import { RunActivity } from "./run-activity";
+import { useRunMode } from "./run-mode";
 import { conditionLabels, failureAdvice, failureLabels, latestJobs, retryableByHand, runProgress, toolLabels } from "@/lib/run-format";
 
 const kindLabels: Record<ChangeAnalysis["files"][number]["kind"], string> = {
@@ -157,12 +158,32 @@ export function LiveRunDetail({ runId, tab = "overview" }: { runId: string; tab?
 
       <RunNotice run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
 
+      <RunSections run={run} tab={tab} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
+    </>
+  );
+}
+
+/** The run's tabs and the selected tab's sections. Shared with the public demo. */
+export function RunSections({
+  run,
+  tab,
+  repositoryId,
+  onUpdated,
+}: {
+  run: LiveRun;
+  tab: RunTab;
+  repositoryId: number;
+  onUpdated: (run: LiveRun) => void;
+}) {
+  const pullUrl = `https://github.com/${run.repository}/pull/${run.number}`;
+  return (
+    <>
       <RunTabs run={run} tab={tab} />
 
       {tab === "overview" ? (
         <>
           <RunSummary run={run} pullUrl={pullUrl} />
-          <ReleaseGate run={run} repositoryId={state.session.repository_id} onUpdated={setUpdated} />
+          <ReleaseGate run={run} repositoryId={repositoryId} onUpdated={onUpdated} />
           {run.plan && <PlanView plan={run.plan} jobs={run.jobs ?? []} runStatus={run.status} revisions={run.revisions ?? []} />}
         </>
       ) : null}
@@ -188,6 +209,8 @@ export function LiveRunDetail({ runId, tab = "overview" }: { runId: string; tab?
  * don't stack into one long scroll. Links, so each tab has its own address.
  */
 function RunTabs({ run, tab }: { run: LiveRun; tab: RunTab }) {
+  const { href, tabBase } = useRunMode();
+  const base = tabBase ?? href(run.id);
   const tabs: { key: RunTab; label: string; count?: number }[] = [
     { key: "overview", label: "Overview" },
     { key: "changes", label: "Changes", count: run.analysis?.total_files },
@@ -198,7 +221,7 @@ function RunTabs({ run, tab }: { run: LiveRun; tab: RunTab }) {
       {tabs.map((t) => (
         <Link
           key={t.key}
-          href={t.key === "overview" ? routes.run(run.id) : `${routes.run(run.id)}?tab=${t.key}`}
+          href={t.key === "overview" ? base : `${base}?tab=${t.key}`}
           aria-current={tab === t.key ? "page" : undefined}
           scroll={false}
         >
