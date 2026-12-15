@@ -810,6 +810,190 @@ mod tests {
         assert_eq!(health.workflow_run_id, Some(951), "{:?}", health.error);
     }
 
+    /// The calls made to GitHub's Checks API so far: method, path, body.
+    async fn check_calls(
+        github: &wiremock::MockServer,
+    ) -> Vec<(String, String, serde_json::Value)> {
+        github
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path().contains("/check-runs"))
+            .map(|r| {
+                let body = serde_json::from_slice(&r.body).unwrap();
+                (r.method.to_string(), r.url.path().to_owned(), body)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_pull_request_check_follows_the_run() {
+        use crate::store::RunState;
+        use serde_json::json;
+        use wiremock::matchers::{body_partial_json, method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let github = MockServer::start().await;
+        let base = url::Url::parse(&format!("{}/", github.uri())).unwrap();
+        let state = state_with(Some(
+            GitHubClient::with_base_urls(base.clone(), base).unwrap(),
+        ));
+        Mock::given(method("POST"))
+            .and(path("/app/installations/42/access_tokens"))
+            .and(body_partial_json(
+                json!({ "permissions": { "checks": "write" } }),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "token": "t" })))
+            .mount(&github)
+            .await;
+        for id in [71, 72, 73] {
+            Mock::given(method("POST"))
+                .and(path("/repos/octo/app/check-runs"))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": id })))
+                .up_to_n_times(1)
+                .mount(&github)
+                .await;
+        }
+        Mock::given(method("PATCH"))
+            .and(path_regex("^/repos/octo/app/check-runs/7[123]$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 71 })))
+            .mount(&github)
+            .await;
+        let set = async |id: &str, status: RunState| {
+            state
+                .store
+                .transition(
+                    7,
+                    id,
+                    &[
+                        RunState::AwaitingApproval,
+                        RunState::Queued,
+                        RunState::ChecksFailed,
+                    ],
+                    &|run| run.status = status,
+                )
+                .await
+                .unwrap();
+            crate::pr_check::publish(&state, 7, id).await.unwrap();
+        };
+        let nodes = [
+            "build",
+            "dependency_scan",
+            "unit_tests",
+            "deploy_preview",
+            "preview_health",
+        ];
+
+        // Waiting for approval: pending, so a required check blocks the merge.
+        let first = finished_run(&state, 5, &nodes).await;
+        crate::pr_check::publish(&state, 7, &first).await.unwrap();
+        crate::pr_check::publish(&state, 7, &first).await.unwrap();
+        let calls = check_calls(&github).await;
+        assert_eq!(calls.len(), 1, "the same state is posted once: {calls:?}");
+        let (verb, _, body) = &calls[0];
+        assert_eq!(verb, "POST");
+        assert_eq!(body["name"], "Stackspan release gate");
+        assert_eq!(body["head_sha"], "a".repeat(40));
+        assert_eq!(body["status"], "in_progress");
+        assert!(body.get("conclusion").is_none());
+        assert_eq!(
+            body["output"]["title"],
+            "Waiting for a maintainer's approval"
+        );
+        assert_eq!(
+            body["details_url"],
+            format!("http://localhost:3000/dashboard/runs/{first}")
+        );
+
+        // Approved: the same check passes.
+        set(&first, RunState::ReleaseReady).await;
+        let (verb, at, body) = check_calls(&github).await.pop().unwrap();
+        assert_eq!(
+            (verb.as_str(), at.as_str()),
+            ("PATCH", "/repos/octo/app/check-runs/71")
+        );
+        assert_eq!(body["conclusion"], "success");
+
+        // The same commit runs again: the approval stops counting before the
+        // new check appears, and the old run can't post any more.
+        let again = state
+            .store
+            .record_pull_request(crate::webhook::PullRequestEvent {
+                repository_id: 7,
+                repository: "octo/app".into(),
+                number: 5,
+                action: "demo".into(),
+                title: "Orders".into(),
+                head_sha: "a".repeat(40),
+                head_ref: "feature/5".into(),
+                sender: "octo".into(),
+                installation_id: 42,
+                default_branch: "main".into(),
+                before_sha: None,
+                rerun: true,
+            })
+            .await
+            .unwrap()
+            .run_id;
+        crate::pr_check::publish(&state, 7, &again).await.unwrap();
+        crate::pr_check::publish(&state, 7, &first).await.unwrap();
+        let calls = check_calls(&github).await;
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert_eq!(calls[2].1, "/repos/octo/app/check-runs/71");
+        assert_eq!(calls[2].2["conclusion"], "cancelled");
+        assert_eq!(calls[3].0, "POST");
+        assert_eq!(calls[3].2["status"], "queued");
+
+        // A retry after a failure starts a new check; the failed one stays.
+        set(&again, RunState::ChecksFailed).await;
+        set(&again, RunState::Executing).await;
+        let calls = check_calls(&github).await;
+        assert_eq!(calls.len(), 6, "{calls:?}");
+        assert_eq!(calls[4].1, "/repos/octo/app/check-runs/72");
+        assert_eq!(calls[4].2["conclusion"], "failure");
+        assert_eq!(calls[5].0, "POST");
+        assert_eq!(calls[5].2["status"], "in_progress");
+    }
+
+    #[tokio::test]
+    async fn without_the_checks_permission_runs_go_on() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let github = MockServer::start().await;
+        let base = url::Url::parse(&format!("{}/", github.uri())).unwrap();
+        let state = state_with(Some(
+            GitHubClient::with_base_urls(base.clone(), base).unwrap(),
+        ));
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(422))
+            .expect(1)
+            .mount(&github)
+            .await;
+        let nodes = [
+            "build",
+            "dependency_scan",
+            "unit_tests",
+            "deploy_preview",
+            "preview_health",
+        ];
+        let id = finished_run(&state, 5, &nodes).await;
+        // The run asked for its check by itself.
+        for _ in 0..100 {
+            if !github.received_requests().await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(github.received_requests().await.unwrap().len(), 1);
+        // Refused once; the same state isn't tried again.
+        crate::pr_check::publish(&state, 7, &id).await.unwrap();
+        crate::pr_check::publish(&state, 7, &id).await.unwrap();
+        let run = state.store.run(7, &id).await.unwrap().unwrap();
+        assert_eq!(run.status, crate::store::RunState::AwaitingApproval);
+    }
+
     /// A run planned with one check, `unit_tests`, that hasn't started.
     async fn planned_run(state: &AppState, number: u64) -> String {
         let received = state

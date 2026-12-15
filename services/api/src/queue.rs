@@ -34,12 +34,20 @@ pub enum Task {
         run_id: String,
         installation_id: Option<u64>,
     },
+    /// Show the run's state as a check on its pull request (pr_check.rs).
+    Report {
+        repository_id: u64,
+        run_id: String,
+        pull_request: u64,
+    },
 }
 
 impl Task {
     fn run_id(&self) -> &str {
         match self {
-            Task::Advance { run_id, .. } | Task::Collect { run_id, .. } => run_id,
+            Task::Advance { run_id, .. }
+            | Task::Collect { run_id, .. }
+            | Task::Report { run_id, .. } => run_id,
         }
     }
 
@@ -47,6 +55,20 @@ impl Task {
         match self {
             Task::Advance { .. } => "advance",
             Task::Collect { .. } => "collect",
+            Task::Report { .. } => "report",
+        }
+    }
+
+    /// Tasks of one group run one at a time, in order. Reports have their own
+    /// per pull request, so one that fails never holds up a run.
+    fn group(&self) -> String {
+        match self {
+            Task::Advance { run_id, .. } | Task::Collect { run_id, .. } => run_id.clone(),
+            Task::Report {
+                repository_id,
+                pull_request,
+                ..
+            } => format!("check-{repository_id}-{pull_request}"),
         }
     }
 }
@@ -69,6 +91,11 @@ pub async fn run(state: &AppState, task: &Task) -> Result<(), StoreError> {
         } => {
             collect(state, *repository_id, run_id, *installation_id).await?;
         }
+        Task::Report {
+            repository_id,
+            run_id,
+            ..
+        } => crate::pr_check::publish(state, *repository_id, run_id).await?,
     }
     Ok(())
 }
@@ -78,7 +105,7 @@ pub enum Queue {
     /// Run in this process after the response: local development and tests.
     InProcess,
     /// An SQS FIFO queue, one message group per run, so a run's tasks never
-    /// overlap and arrive in order.
+    /// overlap and arrive in order (reports: one per pull request).
     Sqs {
         client: aws_sdk_sqs::Client,
         url: String,
@@ -126,7 +153,7 @@ impl AppState {
                 .send_message()
                 .queue_url(url)
                 .message_body(body)
-                .message_group_id(task.run_id())
+                .message_group_id(task.group())
                 .message_deduplication_id(dedup_id(dedup, task.kind()))
                 .send()
                 .await;

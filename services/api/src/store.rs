@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use stackspan_core::preview_target::{PreviewTarget, PreviewTargetInput};
 use stackspan_core::release_policy::{PolicyDocument, ValidatedPolicy};
 
+use crate::pr_check::PostedCheck;
 use crate::webhook::PullRequestEvent;
 use stackspan_core::change_analysis::ChangeAnalysis;
 use stackspan_core::dispatch::Job;
@@ -616,6 +617,8 @@ pub struct MemoryStore {
     runs: Mutex<HashMap<u64, Vec<StoredRun>>>,
     events: Mutex<HashMap<u64, ReceivedEvent>>,
     slots: Mutex<HashMap<u64, Slots>>,
+    /// (repository, run id) → its check on the pull request.
+    checks: Mutex<HashMap<(u64, String), PostedCheck>>,
 }
 
 impl MemoryStore {
@@ -1075,6 +1078,95 @@ impl DynamoStore {
             }
             Err(err) => Err(unavailable("save the concurrency slots", &err)),
         }
+    }
+}
+
+/// A run's check on its pull request (pr_check.rs): `sk` is `CHECK#<run id>`.
+/// Reports for one pull request never overlap, so a plain write is enough.
+impl Store {
+    pub async fn posted_check(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+    ) -> Result<Option<PostedCheck>, StoreError> {
+        match self {
+            Self::Memory(store) => Ok(store
+                .checks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&(repository_id, run_id.to_owned()))
+                .cloned()),
+            Self::DynamoDb(store) => store.posted_check(repository_id, run_id).await,
+        }
+    }
+
+    pub async fn save_posted_check(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        check: &PostedCheck,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Memory(store) => {
+                store
+                    .checks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((repository_id, run_id.to_owned()), check.clone());
+                Ok(())
+            }
+            Self::DynamoDb(store) => store.save_posted_check(repository_id, run_id, check).await,
+        }
+    }
+}
+
+impl DynamoStore {
+    async fn posted_check(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+    ) -> Result<Option<PostedCheck>, StoreError> {
+        let output = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("pk", partition_key(repository_id))
+            .key("sk", AttributeValue::S(format!("CHECK#{run_id}")))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|err| unavailable("read a pull request check", &err))?;
+        let Some(item) = output.item() else {
+            return Ok(None);
+        };
+        item.get("posted")
+            .and_then(|v| v.as_s().ok())
+            .and_then(|json| serde_json::from_str(json).ok())
+            .map(Some)
+            .ok_or_else(|| {
+                eprintln!("DynamoDB: unreadable pull request check for run {run_id}");
+                StoreError::Unavailable
+            })
+    }
+
+    async fn save_posted_check(
+        &self,
+        repository_id: u64,
+        run_id: &str,
+        check: &PostedCheck,
+    ) -> Result<(), StoreError> {
+        let posted = serde_json::to_string(check).map_err(|_| StoreError::Unavailable)?;
+        self.client
+            .put_item()
+            .table_name(&self.table)
+            .item("pk", partition_key(repository_id))
+            .item("sk", AttributeValue::S(format!("CHECK#{run_id}")))
+            .item("entity", AttributeValue::S("pull_request_check".into()))
+            .item("posted", AttributeValue::S(posted))
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|err| unavailable("save a pull request check", &err))
     }
 }
 

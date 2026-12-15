@@ -55,6 +55,19 @@ pub async fn dispatch_ready(
     run_id: &str,
     installation_id: Option<u64>,
 ) -> Result<Option<StoredRun>, StoreError> {
+    let saved = claim_and_dispatch(state, repository_id, run_id, installation_id).await?;
+    if let Some(run) = &saved {
+        crate::pr_check::report(state, run).await;
+    }
+    Ok(saved)
+}
+
+async fn claim_and_dispatch(
+    state: &AppState,
+    repository_id: u64,
+    run_id: &str,
+    installation_id: Option<u64>,
+) -> Result<Option<StoredRun>, StoreError> {
     // Only a plan that fits its limits may start anything, and a run another
     // dispatch holds only once that claim is stale.
     let claim_id = new_claim_id();

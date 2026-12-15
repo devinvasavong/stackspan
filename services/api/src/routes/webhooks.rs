@@ -113,13 +113,15 @@ pub async fn start_run(state: &AppState, received: &ReceivedEvent, dedup: &str) 
     // A failure is saved on the run (it can be retried from the dashboard).
     let outcome = analyze_run(state.github.as_ref(), received.event.installation_id, &run).await;
     let analyzed = outcome.is_ok();
-    if state
+    let Ok(saved) = state
         .store
         .finish_analysis(run.repository_id, &run.id, outcome)
         .await
-        .is_err()
-    {
+    else {
         return "not_saved";
+    };
+    if let Some(run) = &saved {
+        crate::pr_check::report(state, run).await;
     }
     if !analyzed {
         return "failed";

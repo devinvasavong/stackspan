@@ -126,7 +126,10 @@ pub async fn analyze(
         .finish_analysis(repository_id, &run_id, outcome)
         .await
     {
-        Ok(Some(run)) => Json(json!({ "run": run })).into_response(),
+        Ok(Some(run)) => {
+            crate::pr_check::report(&state, &run).await;
+            Json(json!({ "run": run })).into_response()
+        }
         Ok(None) => not_found(),
         Err(_) => storage_unavailable(),
     }
@@ -253,6 +256,7 @@ pub async fn decide(
     let action = if request.approve { "approve" } else { "reject" };
     match record_decision(&state, &session, repository_id, &run_id, request).await {
         Ok(run) => {
+            crate::pr_check::report(&state, &run).await;
             let run = crate::release::archive_manifest(&state, repository_id, run).await;
             Json(json!({ "run": run })).into_response()
         }

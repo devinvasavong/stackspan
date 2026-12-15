@@ -105,7 +105,7 @@ The API installs a GitHub App on one repository and verifies the install. You ne
 2. Set **Homepage URL** to `http://localhost:3000` and **Callback URL** to `http://localhost:3000/api/github/setup`. The dashboard proxies the API at `/api` (`apps/web/next.config.ts`, target `STACKSPAN_API_URL`, default `http://localhost:8787`), so the session cookie belongs to the dashboard's own site.
 3. Turn on **Request user authorization (OAuth) during installation**. GitHub then sends the user back to the callback with a code after they install.
 4. Under **Webhook**, clear **Active** for now; step 5 below turns it on.
-5. Under **Repository permissions**, set **Contents**, **Variables** and **Pull requests** to *Read-only* and **Actions** to *Read and write*. **Metadata** is read-only by default. Variables lets Stackspan check the preview workflow's settings in step 4; it never writes them. Actions is for dispatching the catalog's workflows and reading their results.
+5. Under **Repository permissions**, set **Contents**, **Variables** and **Pull requests** to *Read-only* and **Actions** and **Checks** to *Read and write*. **Metadata** is read-only by default. Variables lets Stackspan check the preview workflow's settings in step 4; it never writes them. Actions is for dispatching the catalog's workflows and reading their results. Checks is for the [pull request check](#the-pull-request-check). If you add a permission to an existing app, accept it on the installation too.
 6. Create the app, then generate a client secret and a private key. The private key downloads as a `.pem` file; keep it outside the repository.
 7. Copy `services/api/.env.example` to `services/api/.env` and fill it in, including `GITHUB_APP_PRIVATE_KEY_PATH`. The `.env` file is gitignored; never commit it.
 
@@ -226,6 +226,12 @@ Planning with a model, dispatch and result collection happen after a webhook is 
 Terraform does not create the dashboard's Amplify app. Create it in the Amplify console from this repository, with `apps/web` as its root directory, and set `STACKSPAN_API_URL` to the `api_base_url` output before the first build (it is read at build time). Then set `web_origin` to the app's address and apply again.
 
 For anything shared or long-lived, configure a secured remote Terraform backend and lock down state access before applying. Terraform state can contain sensitive infrastructure data; never commit state, plans, credentials, or `.tfvars` files. Use a separate sandbox AWS account, set a budget alert, and run `terraform destroy` when you no longer need the resources.
+
+## The pull request check
+
+Each run reports to its pull request as a check named **Stackspan release gate**: pending while checks run and while it waits for a maintainer, green once a maintainer approves, and red when a check fails or the policy blocks it. A new run cancels the check of the one it replaced. The check only reports. If GitHub is down or the app lacks the **Checks** permission, runs carry on and the API's log says why the check is missing.
+
+To keep a pull request from merging until Stackspan approves it, add **Stackspan release gate** to the required status checks of the repository's branch ruleset, with this GitHub App as its source.
 
 ## Status
 
