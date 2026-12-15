@@ -12,6 +12,8 @@ const sans = DM_Sans({ subsets: ["latin"], variable: "--font-sans", display: "sw
 const mono = DM_Mono({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-mono", display: "swap", adjustFontFallback: false });
 
 export const metadata: Metadata = {
+  // Link previews need absolute image addresses (opengraph-image.png).
+  metadataBase: new URL("https://stackspan.amplify.app"),
   title: { default: "Stackspan", template: "%s · Stackspan" },
   description: "Policy-gated release control for small teams.",
 };
