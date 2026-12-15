@@ -1892,7 +1892,7 @@ mod tests {
         assert_eq!(store.preview_target(repo).await.unwrap(), None);
         let target = |branch: &str| {
             let mut input =
-                stackspan_core::preview_target::PreviewTargetInput::starter("us-west-2");
+                stackspan_core::preview_target::PreviewTargetInput::starter("us-east-1");
             input.amplify_app_id = "d1a2b3c4d5e6f7".into();
             input.branch = branch.into();
             input.role_arn = "arn:aws:iam::123456789012:role/stackspan-preview".into();
@@ -1930,7 +1930,7 @@ mod tests {
             assert!(is_loopback(url), "{url}");
         }
         for url in [
-            "https://dynamodb.us-west-2.amazonaws.com",
+            "https://dynamodb.us-east-1.amazonaws.com",
             "http://localhost.example.com",
             "http://127.0.0.1.example.com",
             "localhost:8000",

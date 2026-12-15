@@ -35,7 +35,7 @@ pub const VARIABLE_NAMES: [&str; 6] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewTargetInput {
-    /// e.g. `us-west-2`.
+    /// e.g. `us-east-1`.
     pub region: String,
     /// The Amplify app's ID, e.g. `d1a2b3c4d5e6f7`.
     pub amplify_app_id: String,
@@ -81,7 +81,7 @@ impl PreviewTargetInput {
         };
 
         if !is_region(&self.region) {
-            error("region", "Enter an AWS region such as us-west-2.".into());
+            error("region", "Enter an AWS region such as us-east-1.".into());
         }
         if !is_app_id(&self.amplify_app_id) {
             error(
@@ -285,7 +285,7 @@ mod tests {
 
     fn input() -> PreviewTargetInput {
         PreviewTargetInput {
-            region: "us-west-2".into(),
+            region: "us-east-1".into(),
             amplify_app_id: "d1a2b3c4d5e6f7".into(),
             branch: "stackspan-preview".into(),
             role_arn: "arn:aws:iam::123456789012:role/stackspan-preview".into(),

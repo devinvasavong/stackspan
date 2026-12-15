@@ -29,7 +29,7 @@ type Load =
 type Outcome = { kind: "none" } | { kind: "unchanged" } | { kind: "invalid"; errors: PolicyIssue[] } | { kind: "failed"; message: string };
 
 const fields: { name: TargetField; label: string; hint: string; placeholder: string; mono?: boolean }[] = [
-  { name: "region", label: "AWS region", hint: "Where the Amplify app runs.", placeholder: "us-west-2", mono: true },
+  { name: "region", label: "AWS region", hint: "Where the Amplify app runs.", placeholder: "us-east-1", mono: true },
   {
     name: "amplify_app_id",
     label: "Amplify app ID",

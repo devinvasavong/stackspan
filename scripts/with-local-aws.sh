@@ -41,7 +41,7 @@ export AWS_CA_BUNDLE="$ca_file"
 export SSL_CERT_FILE="$ca_file"
 export AWS_EC2_METADATA_DISABLED=true
 export AWS_DISABLE_HOST_PREFIX_INJECTION=true
-export AWS_REGION="${AWS_REGION:-us-west-2}"
+export AWS_REGION="${AWS_REGION:-us-east-1}"
 export AWS_DEFAULT_REGION="$AWS_REGION"
 
 exec "$@"
