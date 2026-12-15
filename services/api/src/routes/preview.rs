@@ -38,7 +38,7 @@ pub async fn show(
         .preview_target(repository_id)
         .await
         .map_err(|_| storage_unavailable())?;
-    let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-west-2".into());
+    let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into());
     let (target, issues, variables) = match &stored {
         Some(stored) => describe(&state, &session, stored).await,
         None => (Value::Null, Value::Array(vec![]), Value::Null),

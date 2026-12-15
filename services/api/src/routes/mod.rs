@@ -2157,7 +2157,7 @@ mod tests {
 
         // The repository's default branch is refused, with the field named.
         let mut target = json!({
-            "region": "us-west-2",
+            "region": "us-east-1",
             "amplify_app_id": "d1a2b3c4d5e6f7",
             "branch": "main",
             "role_arn": "arn:aws:iam::123456789012:role/stackspan-preview",
@@ -2209,7 +2209,7 @@ mod tests {
         };
         Mock::given(method("GET"))
             .and(path("/repos/octo/storefront/actions/variables"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(variables("us-east-1")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(variables("us-west-2")))
             .up_to_n_times(1)
             .mount(&github)
             .await;
@@ -2222,7 +2222,7 @@ mod tests {
             (&region["name"], &region["actual"], &region["matches"]),
             (
                 &json!("STACKSPAN_AWS_REGION"),
-                &json!("us-east-1"),
+                &json!("us-west-2"),
                 &json!(false)
             )
         );
@@ -2230,7 +2230,7 @@ mod tests {
         // The saved target comes back on the next load.
         Mock::given(method("GET"))
             .and(path("/repos/octo/storefront/actions/variables"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(variables("us-west-2")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(variables("us-east-1")))
             .mount(&github)
             .await;
         let loaded = json_body(get(app.clone(), uri, Some(&session)).await).await;

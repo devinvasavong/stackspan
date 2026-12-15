@@ -88,7 +88,7 @@ pub(super) async fn snapshot() -> Result<Json<EmulatorSnapshot>, Response> {
         connected: true,
         endpoint,
         account_id: ACCOUNT_ID,
-        region: std::env::var("AWS_REGION").unwrap_or_else(|_| "us-west-2".into()),
+        region: std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into()),
         table_count: tables.len(),
         truncated,
         tables,
@@ -148,7 +148,7 @@ fn local_endpoint(port: &str, configured_endpoint: Option<&str>) -> Option<Strin
 }
 
 async fn dynamodb_client(endpoint: &str) -> aws_sdk_dynamodb::Client {
-    let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-west-2".into());
+    let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into());
     let shared_config = aws_config::defaults(BehaviorVersion::latest())
         .region(Region::new(region))
         .load()
