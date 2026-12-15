@@ -255,17 +255,3 @@ resource "aws_lambda_permission" "api_gateway" {
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.http.execution_arn}/*/*"
 }
-
-resource "aws_amplify_app" "web" {
-  name                     = "${var.name_prefix}-web"
-  platform                 = "WEB_COMPUTE"
-  enable_branch_auto_build = false
-  build_spec               = file("${path.module}/amplify.yml")
-
-  environment_variables = {
-    # The dashboard proxies the API at /api (apps/web/next.config.ts), so
-    # the session cookie stays on the dashboard's own site.
-    STACKSPAN_API_URL       = aws_apigatewayv2_stage.default.invoke_url
-    NEXT_TELEMETRY_DISABLED = "1"
-  }
-}
