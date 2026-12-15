@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, type Integrations } from "@/lib/api";
+import { showEmulator } from "@/lib/nav";
 import { routes } from "@/lib/routes";
 import type { Tone } from "@/lib/status";
 import { LoadError, TableSkeleton } from "../ui/live-states";
@@ -53,8 +54,8 @@ function tiles(i: Integrations): Tile[] {
       name: "Storage",
       purpose: "Keeps runs, policies, sessions and the audit history.",
       status: i.store === "dynamodb" ? on("DynamoDB") : { label: "In memory", tone: "progress" },
-      detail: i.store === "dynamodb" ? "Amazon DynamoDB, or its local emulator." : "Everything is lost when the API restarts.",
-      action: i.store === "dynamodb" ? { href: routes.emulator, label: "Browse tables" } : undefined,
+      detail: i.store === "dynamodb" ? (showEmulator ? "Amazon DynamoDB, or its local emulator." : "Amazon DynamoDB.") : "Everything is lost when the API restarts.",
+      action: showEmulator && i.store === "dynamodb" ? { href: routes.emulator, label: "Browse tables" } : undefined,
     },
     {
       name: "Work queue",

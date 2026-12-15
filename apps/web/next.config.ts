@@ -9,7 +9,12 @@ import type { NextConfig } from "next";
  */
 const apiOrigin = (process.env.STACKSPAN_API_URL ?? "http://localhost:8787").replace(/\/+$/, "");
 
+// The AWS Emulator page reads the local emulator through a local API. Against
+// a deployed API it has nothing to show, so lib/nav.ts leaves it out.
+const localApi = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(apiOrigin).hostname);
+
 const nextConfig: NextConfig = {
+  env: { LOCAL_API: localApi ? "1" : "" },
   turbopack: {
     root: process.cwd(),
   },

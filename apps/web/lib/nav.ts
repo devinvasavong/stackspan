@@ -17,6 +17,9 @@ export type NavIcon =
 export type NavItem = { label: string; href: string; icon: NavIcon };
 export type NavGroup = { heading?: string; items: NavItem[]; end?: boolean };
 
+/** Whether the dashboard talks to a local API (set in next.config.ts). Only then is there an emulator to inspect. */
+export const showEmulator = process.env.LOCAL_API === "1";
+
 export const navigation: NavGroup[] = [
   {
     items: [
@@ -39,7 +42,7 @@ export const navigation: NavGroup[] = [
       { label: "Repositories", href: routes.repositories, icon: "repositories" },
       { label: "Integrations", href: routes.integrations, icon: "integrations" },
       { label: "Demo scenarios", href: routes.demo, icon: "demo" },
-      { label: "AWS Emulator", href: routes.emulator, icon: "emulator" },
+      ...(showEmulator ? [{ label: "AWS Emulator", href: routes.emulator, icon: "emulator" } as const] : []),
     ],
   },
   {
