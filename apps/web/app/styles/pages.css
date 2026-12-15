@@ -302,7 +302,7 @@
 .run-row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 14rem) minmax(0, 11rem);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 18rem) minmax(0, 13rem);
   align-items: center;
   gap: var(--space-1) var(--space-6);
   padding: var(--space-3) var(--space-4);
@@ -337,10 +337,11 @@
 .run-sub svg { flex: none; }
 .run-sub .mono { font-size: 0.9em; }
 .run-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-inline-end: var(--space-2); }
-.run-cell-when { justify-items: end; text-align: end; font-variant-numeric: tabular-nums; }
-.run-cell-when .run-sub { justify-content: flex-end; }
+/* Plain text: a block, so a long line ends in "…" inside its own column. */
+.run-sub-text { display: block; text-overflow: ellipsis; }
+.run-cell-when { text-align: end; font-variant-numeric: tabular-nums; }
 
-@container (max-width: 640px) {
+@container (max-width: 780px) {
   .run-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--space-2); }
   .run-cell-main { grid-column: 1 / -1; }
   /* Progress matters more than who triggered it. */

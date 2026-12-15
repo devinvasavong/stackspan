@@ -136,13 +136,15 @@ export function LiveRuns({ filter }: { filter: string }) {
                   </div>
                   <div className="run-cell run-cell-status">
                     <Status tone={state.tone} label={state.label} />
-                    <span className="run-sub">{runProgress(run)}</span>
+                    <span className="run-sub run-sub-text" title={runProgress(run)}>
+                      {runProgress(run)}
+                    </span>
                   </div>
                   <div className="run-cell run-cell-when">
                     <time dateTime={started.toISOString()} title={started.toLocaleString()}>
                       {relative(run.created_at)}
                     </time>
-                    <span className="run-sub">
+                    <span className="run-sub run-sub-text" title={`${triggerLabel(run.trigger)} by ${run.sender}`}>
                       {triggerLabel(run.trigger)} by {run.sender}
                     </span>
                   </div>
@@ -162,7 +164,7 @@ export function triggerLabel(action: string) {
     synchronize: "Pushed",
     reopened: "Reopened",
     ready_for_review: "Ready for review",
-    demo: "Launched from the demo",
+    demo: "Demo launch",
   };
   return labels[action] ?? action;
 }
