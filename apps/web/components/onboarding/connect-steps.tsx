@@ -10,13 +10,15 @@ import { api, type PreviewTarget, type ReceivedEvent, type Session, type Templat
 import { apiUrl, routes } from "@/lib/routes";
 
 const installUrl = apiUrl("github/install");
+/** Signs in without installing again, for an app that's already on the repository. */
+const connectUrl = apiUrl("github/connect");
 
 /**
  * What GitHub's install callback reported (`?result=` from GET /github/setup):
  * a bold lead that says what happened, what to do, and the fix as a button.
  * "connected" is handled separately, once the session says which repository.
  */
-const RESULTS: Record<string, { tone: NoticeTone; title: string; body: ReactNode; action?: "install" | "configure" }> = {
+const RESULTS: Record<string, { tone: NoticeTone; title: string; body: ReactNode; action?: "install" | "configure" | "connect" }> = {
   all_repositories: {
     tone: "warning",
     title: "Select exactly one repository",
@@ -42,15 +44,21 @@ const RESULTS: Record<string, { tone: NoticeTone; title: string; body: ReactNode
   },
   invalid_state: {
     tone: "danger",
-    title: "The install link expired",
-    body: "It was opened more than 10 minutes ago or in another browser. Start the install again from here.",
+    title: "The app may be installed, but this browser isn't connected",
+    body: "The install was started from GitHub's own pages, in another browser, or more than 10 minutes ago. Connect the existing install to finish.",
+    action: "connect",
+  },
+  not_installed: {
+    tone: "warning",
+    title: "The app isn't installed yet",
+    body: "Your GitHub account can't see any install of this app. Install it on the repository Stackspan should release.",
     action: "install",
   },
   authorization_failed: {
     tone: "danger",
     title: "GitHub declined the sign-in",
-    body: "The authorization probably expired before it came back. Start the install again.",
-    action: "install",
+    body: "It was cancelled, or it expired before it came back. Nothing was changed.",
+    action: "connect",
   },
   installation_not_accessible: {
     tone: "danger",
@@ -194,9 +202,14 @@ export function ConnectSteps({ result }: { result?: string }) {
           load.kind === "loading" ? (
             <Pending label="Checking" />
           ) : (
-            <a className="button button-primary" href={installUrl}>
-              Install on GitHub
-            </a>
+            <div className="step-actions">
+              <a className="button button-secondary" href={connectUrl}>
+                Connect existing install
+              </a>
+              <a className="button button-primary" href={installUrl}>
+                Install on GitHub
+              </a>
+            </div>
           ),
       };
 
@@ -236,7 +249,7 @@ export function ConnectSteps({ result }: { result?: string }) {
     );
   } else if (session && templates?.status === "unavailable") {
     step2.body = (
-      <Notice compact tone="danger" title="Couldn't check the files" actions={<a className="button button-secondary" href={installUrl}>Reconnect</a>}>
+      <Notice compact tone="danger" title="Couldn't check the files" actions={<a className="button button-secondary" href={connectUrl}>Reconnect</a>}>
         {templates.message} {lastChecked}
       </Notice>
     );
@@ -457,8 +470,8 @@ function CallbackNotice({
       onDismiss={onDismiss}
       actions={
         known.action ? (
-          <a className="button button-secondary" href={installUrl}>
-            {known.action === "configure" ? "Configure on GitHub" : "Install again"}
+          <a className="button button-secondary" href={known.action === "connect" ? connectUrl : installUrl}>
+            {{ configure: "Configure on GitHub", connect: "Connect existing install", install: "Install on GitHub" }[known.action]}
           </a>
         ) : undefined
       }

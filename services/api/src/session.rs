@@ -2,8 +2,8 @@
 //!
 //! It is not a login. It proves the browser finished a verified install of this
 //! repository in the last hour, so later onboarding steps know which repository
-//! to act on without trusting an id from the URL. Cognito sign-in replaces it
-//! when accounts are added (PRD §10).
+//! to act on without trusting an id from the URL. GitHub is the only
+//! identity: there are no Stackspan accounts (PRD §10).
 //!
 //! Format: `base64url(json) "." base64url(hmac_sha256(json))`. Anyone can read
 //! the payload; nobody without the key can change it.

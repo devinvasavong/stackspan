@@ -26,7 +26,7 @@ pub use client::{
 };
 pub use config::{AppPrivateKey, GitHubAppConfig, Secret};
 pub use error::GitHubError;
-pub use install::{SetupAction, SetupCallback, install_url};
+pub use install::{SetupAction, SetupCallback, install_url, sign_in_url};
 pub use scope::RepositoryScope;
 pub use state::InstallState;
 
@@ -76,6 +76,60 @@ pub struct VerifiedInstallation {
     pub user: String,
     pub installation: Installation,
     pub scope: RepositoryScope,
+}
+
+/// For a user who signed in without installing: finds the installation that is
+/// already there. `None` when the user can't access any. With several, the only
+/// one scoped to a single repository wins; otherwise the first is returned, so
+/// the caller can say what's wrong with its scope.
+pub async fn find_installation(
+    client: &GitHubClient,
+    config: &GitHubAppConfig,
+    code: &str,
+) -> Result<Option<VerifiedInstallation>, GitHubError> {
+    let token = client.exchange_code(config, code).await?;
+    let user = client.user_login(&token).await?;
+    let mut found = Vec::new();
+    for installation in client.user_installations(&token).await? {
+        let repositories = client
+            .installation_repositories(&token, installation.id)
+            .await?;
+        let scope = RepositoryScope::from_repositories(&installation, repositories);
+        found.push((installation, scope));
+    }
+    let single = |scope: &RepositoryScope| matches!(scope, RepositoryScope::Single { .. });
+    match found.iter().filter(|(_, scope)| single(scope)).count() {
+        0 => {}
+        1 => found.retain(|(_, scope)| single(scope)),
+        // One repository each in several accounts: there's no right guess.
+        _ => {
+            let (installation, _) = found.swap_remove(0);
+            let repositories = found
+                .into_iter()
+                .filter_map(|(_, scope)| match scope {
+                    RepositoryScope::Single { repository } => Some(repository),
+                    _ => None,
+                })
+                .collect();
+            let manage_url = installation.html_url.clone();
+            return Ok(Some(VerifiedInstallation {
+                user,
+                installation,
+                scope: RepositoryScope::Multiple {
+                    repositories,
+                    manage_url,
+                },
+            }));
+        }
+    }
+    Ok(found
+        .into_iter()
+        .next()
+        .map(|(installation, scope)| VerifiedInstallation {
+            user,
+            installation,
+            scope,
+        }))
 }
 
 /// Steps 4 and 5 of the flow, run when GitHub redirects back after an install.

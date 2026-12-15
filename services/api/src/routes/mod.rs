@@ -37,6 +37,7 @@ pub fn router(state: AppState) -> Router {
         .route("/emulator", get(emulator::snapshot))
         .route("/emulator/tables/{table_name}/items", get(emulator::items))
         .route("/github/install", get(github::start_install))
+        .route("/github/connect", get(github::start_connect))
         .route("/github/setup", get(github::setup_callback))
         .route("/github/templates", get(github::recheck_templates))
         .route("/session", get(policies::session))
@@ -1261,6 +1262,116 @@ mod tests {
             cookie.contains("HttpOnly")
                 && cookie.contains("Secure")
                 && cookie.contains("SameSite=Lax")
+        );
+    }
+
+    /// Connects an app that was already installed, with no installation id in
+    /// the callback.
+    #[tokio::test]
+    async fn sign_in_connects_an_existing_installation() {
+        let start = get(app(true), "/github/connect", None).await;
+        assert!(
+            location(&start).starts_with("https://github.com/login/oauth/authorize?client_id=")
+        );
+        assert!(
+            start.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .starts_with("stackspan_gh_state=")
+        );
+
+        let (_github, app) = mock_github().await;
+        let uri = "/github/setup?code=c&state=s";
+        let forged = get(app.clone(), uri, None).await;
+        assert_eq!(location(&forged), format!("{CONNECT_PAGE}invalid_state"));
+        let response = get(app.clone(), uri, Some("stackspan_gh_state=s")).await;
+        assert_eq!(location(&response), format!("{CONNECT_PAGE}connected"));
+        let session = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|c| c.to_str().ok())
+            .find(|c| c.starts_with("stackspan_session=") && !c.contains("Max-Age=0"))
+            .and_then(|c| c.split(';').next())
+            .unwrap()
+            .to_owned();
+        let me = json_body(get(app.clone(), "/session", Some(&session)).await).await;
+        assert_eq!(me["repository"], "octo/storefront");
+
+        let declined = "/github/setup?error=access_denied&state=s";
+        let response = get(app, declined, Some("stackspan_gh_state=s")).await;
+        assert_eq!(
+            location(&response),
+            format!("{CONNECT_PAGE}authorization_failed")
+        );
+    }
+
+    /// Mounts installations the signed-in user can see, as (id, repositories).
+    async fn sign_in_with(installations: &[(u64, &[u64])]) -> String {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let (github, app) = mock_github().await;
+        let mount = |route: String, body: serde_json::Value| {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .with_priority(1)
+                .mount(&github)
+        };
+        let listed: Vec<_> = installations
+            .iter()
+            .map(|(id, _)| {
+                json!({ "id": id, "account": { "login": "octo", "type": "User" },
+                    "repository_selection": "selected", "html_url": "https://github.com/x" })
+            })
+            .collect();
+        mount(
+            "/user/installations".into(),
+            json!({ "installations": listed }),
+        )
+        .await;
+        for (id, repositories) in installations {
+            let repositories: Vec<_> = repositories
+                .iter()
+                .map(|r| {
+                    json!({ "id": r, "full_name": format!("octo/r{r}"), "private": true,
+                        "default_branch": "main", "html_url": "https://github.com/x" })
+                })
+                .collect();
+            mount(
+                format!("/user/installations/{id}/repositories"),
+                json!({ "repositories": repositories }),
+            )
+            .await;
+        }
+        let response = get(
+            app,
+            "/github/setup?code=c&state=s",
+            Some("stackspan_gh_state=s"),
+        )
+        .await;
+        location(&response)
+            .trim_start_matches(CONNECT_PAGE)
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn sign_in_never_guesses_between_repositories() {
+        assert_eq!(sign_in_with(&[]).await, "not_installed");
+        assert_eq!(sign_in_with(&[(1, &[])]).await, "no_repository");
+        assert_eq!(
+            sign_in_with(&[(1, &[10, 11])]).await,
+            "multiple_repositories"
+        );
+        assert_eq!(
+            sign_in_with(&[(1, &[10]), (2, &[20])]).await,
+            "multiple_repositories"
+        );
+        assert_eq!(
+            sign_in_with(&[(1, &[10, 11]), (2, &[20])]).await,
+            "connected"
         );
     }
 

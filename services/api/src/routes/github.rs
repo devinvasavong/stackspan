@@ -1,6 +1,8 @@
 //! Onboarding steps 1 and 2 (PRD §6.1).
 //!
 //! GET /github/install    sets a state cookie and redirects to GitHub.
+//! GET /github/connect    the same, for an app that is already installed: GitHub
+//!                        only asks the user to sign in.
 //! GET /github/setup      is where GitHub sends the user back. It checks the state,
 //!                        verifies the installation and its repository scope,
 //!                        starts an onboarding session when there is exactly one
@@ -14,8 +16,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use serde_json::json;
 use stackspan_github::{
-    GitHubError, InstallState, RepositoryScope, SetupAction, SetupCallback, install_url,
-    verify_installation,
+    GitHubError, InstallState, RepositoryScope, SetupAction, SetupCallback, find_installation,
+    install_url, sign_in_url, verify_installation,
 };
 
 use super::error;
@@ -28,6 +30,21 @@ const STATE_COOKIE: &str = "stackspan_gh_state";
 const STATE_MAX_AGE_SECONDS: u32 = 600;
 
 pub async fn start_install(State(state): State<AppState>) -> Response {
+    to_github(&state, |github, token| {
+        install_url(&github.config.app_slug, token).into()
+    })
+}
+
+/// Connects a repository where the app is already installed, for example after
+/// the session expired or when it was installed from GitHub's own pages.
+pub async fn start_connect(State(state): State<AppState>) -> Response {
+    to_github(&state, |github, token| {
+        sign_in_url(&github.config.client_id, token).into()
+    })
+}
+
+/// Sets the state cookie and redirects to the GitHub page `url` builds from it.
+fn to_github(state: &AppState, url: impl FnOnce(&GitHub, &str) -> String) -> Response {
     let Some(github) = &state.github else {
         return not_configured();
     };
@@ -35,14 +52,14 @@ pub async fn start_install(State(state): State<AppState>) -> Response {
         Ok(value) => value,
         Err(err) => return internal(&err),
     };
-    let url = install_url(&github.config.app_slug, install_state.as_str());
+    let url = url(github, install_state.as_str());
     let cookie = state_cookie(
         install_state.as_str(),
         STATE_MAX_AGE_SECONDS,
         state.secure_cookies,
     );
     // A tuple of parts is a response too: headers first, then the body/redirect.
-    ([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response()
+    ([(header::SET_COOKIE, cookie)], Redirect::to(&url)).into_response()
 }
 
 pub async fn setup_callback(
@@ -93,6 +110,8 @@ enum Outcome {
     PendingApproval,
     MissingCode,
     NotAccessible,
+    /// Signed in, but the app isn't installed anywhere this user can see.
+    NotInstalled,
     AuthorizationFailed,
     GitHubUnavailable,
     /// The scope is wrong: FR-01 needs exactly one selected repository.
@@ -110,6 +129,7 @@ impl Outcome {
             Self::PendingApproval => "pending_approval",
             Self::MissingCode => "missing_code",
             Self::NotAccessible => "installation_not_accessible",
+            Self::NotInstalled => "not_installed",
             Self::AuthorizationFailed => "authorization_failed",
             Self::GitHubUnavailable => "github_unavailable",
             Self::AllRepositories => "all_repositories",
@@ -135,16 +155,22 @@ async fn verify(
     if callback.setup_action == Some(SetupAction::Request) {
         return (Outcome::PendingApproval, None);
     }
-    // 3. A real install carries both a code and an installation id.
-    let (Some(code), Some(installation_id)) = (callback.code.as_deref(), callback.installation_id)
-    else {
-        return (Outcome::MissingCode, None);
+    // 3. Verify with GitHub. An install carries a code and an installation id;
+    //    a sign-in (/github/connect) carries only a code, or no code when the
+    //    user declined.
+    let (client, config) = (&github.client, &github.config);
+    let verified = match (callback.code.as_deref(), callback.installation_id) {
+        (Some(code), Some(id)) => verify_installation(client, config, code, id)
+            .await
+            .map(Some),
+        (Some(code), None) => find_installation(client, config, code).await,
+        (None, Some(_)) => return (Outcome::MissingCode, None),
+        (None, None) => return (Outcome::AuthorizationFailed, None),
     };
-    // 4. Verify with GitHub, then check the repository scope.
-    let verified = match verify_installation(&github.client, &github.config, code, installation_id)
-        .await
-    {
-        Ok(verified) => verified,
+    // 4. Check the repository scope.
+    let verified = match verified {
+        Ok(Some(verified)) => verified,
+        Ok(None) => return (Outcome::NotInstalled, None),
         Err(GitHubError::InstallationNotAccessible(_)) => return (Outcome::NotAccessible, None),
         Err(GitHubError::OAuth(_)) => return (Outcome::AuthorizationFailed, None),
         Err(err) => {

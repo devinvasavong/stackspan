@@ -117,30 +117,41 @@ impl GitHubClient {
         }
     }
 
+    /// The app's installations this user can access.
+    pub async fn user_installations(
+        &self,
+        token: &UserToken,
+    ) -> Result<Vec<Installation>, GitHubError> {
+        #[derive(Deserialize)]
+        struct Page {
+            installations: Vec<Installation>,
+        }
+
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let Page { installations } = self
+                .get(&token.0, "user/installations", page, PER_PAGE)
+                .await?;
+            let count = installations.len();
+            all.extend(installations);
+            if count < PER_PAGE {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
     /// Finds `installation_id` among the installations this user can access.
     pub async fn find_user_installation(
         &self,
         token: &UserToken,
         installation_id: u64,
     ) -> Result<Installation, GitHubError> {
-        #[derive(Deserialize)]
-        struct Page {
-            installations: Vec<Installation>,
-        }
-
-        for page in 1..=MAX_PAGES {
-            let Page { installations } = self
-                .get(&token.0, "user/installations", page, PER_PAGE)
-                .await?;
-            let count = installations.len();
-            if let Some(found) = installations.into_iter().find(|i| i.id == installation_id) {
-                return Ok(found);
-            }
-            if count < PER_PAGE {
-                break;
-            }
-        }
-        Err(GitHubError::InstallationNotAccessible(installation_id))
+        self.user_installations(token)
+            .await?
+            .into_iter()
+            .find(|i| i.id == installation_id)
+            .ok_or(GitHubError::InstallationNotAccessible(installation_id))
     }
 
     /// Repositories the user can access through this installation.

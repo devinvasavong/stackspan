@@ -14,7 +14,20 @@ pub fn install_url(app_slug: &str, state: &str) -> Url {
     url
 }
 
-/// Query parameters GitHub sends to the callback URL after an install.
+/// The GitHub page where a user signs in to the app without installing it again.
+///
+/// GitHub returns to the app's first callback URL with a `code` and `state`,
+/// and no installation id.
+pub fn sign_in_url(client_id: &str, state: &str) -> Url {
+    let mut url =
+        Url::parse("https://github.com/login/oauth/authorize").expect("static URL is valid");
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("state", state);
+    url
+}
+
+/// Query parameters GitHub sends to the callback URL after an install or a sign-in.
 ///
 /// Every field is optional because GitHub omits some of them depending on
 /// `setup_action`, and anyone can call the URL by hand.
@@ -48,6 +61,14 @@ mod tests {
         assert_eq!(
             url.as_str(),
             "https://github.com/apps/stackspan-dev/installations/new?state=abc123"
+        );
+    }
+
+    #[test]
+    fn builds_the_sign_in_url() {
+        assert_eq!(
+            sign_in_url("Iv1.a&b", "abc123").as_str(),
+            "https://github.com/login/oauth/authorize?client_id=Iv1.a%26b&state=abc123"
         );
     }
 

@@ -177,6 +177,12 @@ locals {
     WEB_ORIGIN            = var.web_origin
     BEDROCK_MODEL_ID      = var.bedrock_model_id
     STACKSPAN_QUEUE_URL   = aws_sqs_queue.work.url
+
+    # The public demo (services/api/src/demo.rs). An empty repository turns it off.
+    STACKSPAN_DEMO_REPOSITORY       = var.demo_repository
+    STACKSPAN_DEMO_REPOSITORY_ID    = var.demo_repository_id
+    STACKSPAN_DEMO_PULLS            = var.demo_pulls
+    STACKSPAN_DEMO_LAUNCHES_PER_DAY = tostring(var.demo_launches_per_day)
   }
 }
 

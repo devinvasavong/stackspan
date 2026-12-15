@@ -123,3 +123,27 @@ variable "monthly_budget_usd" {
   type        = number
   default     = 10
 }
+
+variable "demo_repository" {
+  description = "Public demo repository (owner/name). The GitHub App must be installed on it. Empty: live demo launches are off."
+  type        = string
+  default     = "devinvasavong/stackspan-demo"
+}
+
+variable "demo_repository_id" {
+  description = "The demo repository's numeric GitHub ID (gh api repos/<owner>/<name> --jq .id)."
+  type        = string
+  default     = "1497236941"
+}
+
+variable "demo_pulls" {
+  description = "The demo's scenarios and their pull request numbers."
+  type        = string
+  default     = "a:1,b:2,c:3"
+}
+
+variable "demo_launches_per_day" {
+  description = "Live demo launches allowed per UTC day, shared by all visitors."
+  type        = number
+  default     = 12
+}
