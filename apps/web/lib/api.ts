@@ -10,6 +10,13 @@ export type Session = {
   expires_at: number;
 };
 
+/** What this sign-in can connect. Empty once it ends. */
+export type RepositoryChoices = {
+  repositories: { id: number; repository: string }[];
+  /** There were more than the API could remember. */
+  more: boolean;
+};
+
 /** `stackspan_core::release_policy::PolicyDocument`. */
 export type PolicyDocument = {
   version: number;
@@ -408,6 +415,9 @@ export const api = {
     }),
   previewVariables: (repositoryId: number) => call<{ variables: VariablesCheck | null }>(`repositories/${repositoryId}/preview-target/variables`),
   session: () => call<Session>("session"),
+  repositories: () => call<RepositoryChoices>("github/repositories"),
+  chooseRepository: (repositoryId: number) =>
+    call<{ repository: string }>("github/repositories", { method: "POST", body: { repository_id: repositoryId } }),
   runs: (repositoryId: number) => call<{ repository: string; runs: LiveRun[] }>(`repositories/${repositoryId}/runs`),
   usage: (repositoryId: number) => call<Usage>(`repositories/${repositoryId}/usage`),
   demo: () => call<DemoListing>("demo"),

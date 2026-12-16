@@ -4,25 +4,30 @@
 //! GET /github/connect    the same, for an app that is already installed: GitHub
 //!                        only asks the user to sign in.
 //! GET /github/setup      is where GitHub sends the user back. It checks the state,
-//!                        verifies the installation and its repository scope,
-//!                        starts an onboarding session when there is exactly one
-//!                        repository, and redirects to the dashboard's connect
-//!                        page with `?result=` saying what happened.
+//!                        lists the repositories the user gave the app, starts
+//!                        an onboarding session when there's only one to connect,
+//!                        and redirects to the dashboard's connect page with
+//!                        `?result=` saying what happened.
+//! GET /github/repositories   the repositories this browser can connect.
+//! POST /github/repositories  connects one of them, or switches to it.
 //! GET /github/templates  checks the templates again for the session's repository.
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
+use serde::Deserialize;
 use serde_json::json;
 use stackspan_github::{
-    GitHubError, InstallState, RepositoryScope, SetupAction, SetupCallback, find_installation,
-    install_url, sign_in_url, verify_installation,
+    GitHubError, InstallState, RepositoryScope, SetupAction, SetupCallback, install_url,
+    sign_in_url, user_access,
 };
 
 use super::error;
 use crate::onboarding::check_templates;
-use crate::session::{OnboardingSession, SESSION_COOKIE, SESSION_LIFETIME_SECONDS, session_cookie};
+use crate::session::{
+    CHOICES_COOKIE, Choice, OnboardingSession, RepositoryChoices, SESSION_COOKIE, cookie,
+};
 use crate::{AppState, GitHub};
 
 const STATE_COOKIE: &str = "stackspan_gh_state";
@@ -69,7 +74,7 @@ pub async fn setup_callback(
 ) -> Response {
     // The state is single use: clear it whatever happens next.
     let clear_state = state_cookie("", 0, state.secure_cookies);
-    let (outcome, session) = match &state.github {
+    let (outcome, verified) = match &state.github {
         Some(github) => verify(github, &headers, callback).await,
         None => (Outcome::NotConfigured, None),
     };
@@ -77,18 +82,18 @@ pub async fn setup_callback(
     // Two cookies in one response need AppendHeaders; a plain header list would
     // keep only the last Set-Cookie.
     let mut cookies = vec![(header::SET_COOKIE, clear_state)];
-    if let Some(session) = session {
-        // Delete the session cookie older versions set on /github (see read_session).
-        let secure = if state.secure_cookies { "; Secure" } else { "" };
+    if let Some((choices, session)) = verified {
+        let value = state.session_key.encode_choices(&choices);
         cookies.push((
             header::SET_COOKIE,
-            format!("{SESSION_COOKIE}=; Max-Age=0; Path=/github; HttpOnly; SameSite=Lax{secure}"),
+            cookie(
+                CHOICES_COOKIE,
+                &value,
+                choices.expires_at,
+                state.secure_cookies,
+            ),
         ));
-        let value = state.session_key.encode(&session);
-        cookies.push((
-            header::SET_COOKIE,
-            session_cookie(&value, SESSION_LIFETIME_SECONDS, state.secure_cookies),
-        ));
+        cookies.extend(session_cookies(&state, session.as_ref()));
     }
     // The browser arrived here from github.com. Send it back to the dashboard,
     // which reads `result` and shows the next step.
@@ -100,10 +105,82 @@ pub async fn setup_callback(
     (AppendHeaders(cookies), Redirect::to(&back)).into_response()
 }
 
+/// Starts `session`, or ends the current one: after a new sign-in, an older
+/// session may belong to someone else.
+fn session_cookies(
+    state: &AppState,
+    session: Option<&OnboardingSession>,
+) -> [(header::HeaderName, String); 2] {
+    let (value, expires_at) = session.map_or((String::new(), 0), |s| {
+        (state.session_key.encode(s), s.expires_at)
+    });
+    let secure = if state.secure_cookies { "; Secure" } else { "" };
+    [
+        // Delete the session cookie older versions set on /github (see read_session).
+        (
+            header::SET_COOKIE,
+            format!("{SESSION_COOKIE}=; Max-Age=0; Path=/github; HttpOnly; SameSite=Lax{secure}"),
+        ),
+        (
+            header::SET_COOKIE,
+            cookie(SESSION_COOKIE, &value, expires_at, state.secure_cookies),
+        ),
+    ]
+}
+
+/// `GET /github/repositories`: what this browser can connect without signing in
+/// again. Empty when the sign-in is over.
+pub async fn repositories(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let choices = read_choices(&state, &headers);
+    let repositories: Vec<_> = choices
+        .iter()
+        .flat_map(|c| &c.repositories)
+        .map(|Choice(_, id, name, _)| json!({ "id": id, "repository": name }))
+        .collect();
+    Json(json!({
+        "repositories": repositories,
+        "more": choices.is_some_and(|c| c.more),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ChooseRequest {
+    repository_id: u64,
+}
+
+/// `POST /github/repositories`: starts a session for one of the choices. The id
+/// comes from the browser, so it only selects from the signed list.
+pub async fn choose_repository(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ChooseRequest>,
+) -> Response {
+    let Some(choices) = read_choices(&state, &headers) else {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "no_session",
+            "Your sign-in ended. Connect with GitHub again to choose a repository.",
+        );
+    };
+    let Some(session) = choices.session(request.repository_id) else {
+        return error(
+            StatusCode::FORBIDDEN,
+            "repository_not_available",
+            "You can't connect that repository. Give the GitHub App access to it, then connect again.",
+        );
+    };
+    (
+        AppendHeaders(session_cookies(&state, Some(&session))),
+        Json(json!({ "repository": session.repository })),
+    )
+        .into_response()
+}
+
 /// What the install callback found. The dashboard explains each one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// Exactly one repository: the session is set and step 2 is next.
+    /// One repository to connect: the session is set and step 2 is next.
     Connected,
     NotConfigured,
     InvalidState,
@@ -114,9 +191,10 @@ enum Outcome {
     NotInstalled,
     AuthorizationFailed,
     GitHubUnavailable,
-    /// The scope is wrong: FR-01 needs exactly one selected repository.
-    AllRepositories,
+    /// Several repositories: the dashboard asks which one.
     Multiple,
+    /// The scope is wrong: FR-01 needs repositories chosen one by one.
+    AllRepositories,
     Empty,
 }
 
@@ -139,12 +217,16 @@ impl Outcome {
     }
 }
 
-/// Steps of the callback, in order. Returns a session only for `Connected`.
+/// What to remember after a verified sign-in: every choice, and the session if
+/// there was only one thing it could be.
+type Verified = (RepositoryChoices, Option<OnboardingSession>);
+
+/// Steps of the callback, in order.
 async fn verify(
     github: &GitHub,
     headers: &HeaderMap,
     callback: SetupCallback,
-) -> (Outcome, Option<OnboardingSession>) {
+) -> (Outcome, Option<Verified>) {
     // 1. The state must match the cookie set by /github/install in this browser.
     let expected = read_cookie(headers, STATE_COOKIE).unwrap_or_default();
     let received = callback.state.as_deref().unwrap_or_default();
@@ -159,18 +241,14 @@ async fn verify(
     //    a sign-in (/github/connect) carries only a code, or no code when the
     //    user declined.
     let (client, config) = (&github.client, &github.config);
-    let verified = match (callback.code.as_deref(), callback.installation_id) {
-        (Some(code), Some(id)) => verify_installation(client, config, code, id)
-            .await
-            .map(Some),
-        (Some(code), None) => find_installation(client, config, code).await,
+    let installed = callback.installation_id;
+    let access = match (callback.code.as_deref(), installed) {
+        (Some(code), _) => user_access(client, config, code, installed).await,
         (None, Some(_)) => return (Outcome::MissingCode, None),
         (None, None) => return (Outcome::AuthorizationFailed, None),
     };
-    // 4. Check the repository scope.
-    let verified = match verified {
-        Ok(Some(verified)) => verified,
-        Ok(None) => return (Outcome::NotInstalled, None),
+    let access = match access {
+        Ok(access) => access,
         Err(GitHubError::InstallationNotAccessible(_)) => return (Outcome::NotAccessible, None),
         Err(GitHubError::OAuth(_)) => return (Outcome::AuthorizationFailed, None),
         Err(err) => {
@@ -178,21 +256,47 @@ async fn verify(
             return (Outcome::GitHubUnavailable, None);
         }
     };
-    match verified.scope {
-        RepositoryScope::Single { repository } => {
-            let session = OnboardingSession::new(
-                verified.installation.id,
-                repository.id,
-                repository.full_name,
-                repository.default_branch,
-                verified.user,
-            );
-            (Outcome::Connected, Some(session))
-        }
-        RepositoryScope::AllRepositories { .. } => (Outcome::AllRepositories, None),
-        RepositoryScope::Multiple { .. } => (Outcome::Multiple, None),
-        RepositoryScope::Empty { .. } => (Outcome::Empty, None),
-    }
+    // 4. Check the repository scope: of the install the user came from (listed
+    //    first), or of them all after a sign-in.
+    let considered = match installed {
+        Some(_) => &access.installations[..1],
+        None => &access.installations[..],
+    };
+    let scopes = || considered.iter().map(|(_, scope)| scope);
+    let mut ids = scopes().flat_map(|scope| match scope {
+        RepositoryScope::Selected { repositories } => repositories.iter().map(|r| r.id).collect(),
+        _ => Vec::new(),
+    });
+    let Some(first) = ids.next() else {
+        let outcome = if considered.is_empty() {
+            Outcome::NotInstalled
+        } else if scopes().any(|s| *s == RepositoryScope::AllRepositories) {
+            Outcome::AllRepositories
+        } else {
+            Outcome::Empty
+        };
+        return (outcome, None);
+    };
+    // 5. Connect it if there's only one, and ask otherwise: there's no right guess.
+    let only_one = ids.next().is_none();
+    let choices = RepositoryChoices::new(
+        access.user.clone(),
+        access.repositories().map(|(installation, r)| {
+            Choice(
+                installation,
+                r.id,
+                r.full_name.clone(),
+                r.default_branch.clone(),
+            )
+        }),
+    );
+    let session = only_one.then(|| choices.session(first)).flatten();
+    let outcome = if session.is_some() {
+        Outcome::Connected
+    } else {
+        Outcome::Multiple
+    };
+    (outcome, Some((choices, session)))
 }
 
 /// Re-runs step 2, for example after adding the missing files.
@@ -246,6 +350,10 @@ fn cookies<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item = &'
 /// only the first value would reject a valid session.
 pub(super) fn read_session(state: &AppState, headers: &HeaderMap) -> Option<OnboardingSession> {
     cookies(headers, SESSION_COOKIE).find_map(|value| state.session_key.decode(value))
+}
+
+fn read_choices(state: &AppState, headers: &HeaderMap) -> Option<RepositoryChoices> {
+    cookies(headers, CHOICES_COOKIE).find_map(|value| state.session_key.decode_choices(value))
 }
 
 fn not_configured() -> Response {

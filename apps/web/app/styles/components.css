@@ -134,6 +134,38 @@ kbd {
   font-weight: 500;
 }
 
+/* Repository switcher */
+.switcher { position: relative; flex: none; }
+.switcher-button { display: grid; place-items: center; inline-size: 24px; block-size: 32px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--color-text-muted); cursor: pointer; }
+.switcher-button:hover, .switcher-button[aria-expanded="true"] { background: var(--color-bg-active); color: var(--color-text); }
+.switcher-popover {
+  --pad: var(--space-1);
+  position: absolute;
+  inset-block-start: calc(100% + var(--space-2));
+  inset-inline-start: 0;
+  inline-size: 320px;
+  overflow: hidden;
+  border-radius: calc(var(--radius-sm) + var(--pad));
+  background: var(--color-bg-surface);
+  box-shadow: 0 0 0 1px var(--color-border), var(--shadow-overlay);
+  white-space: normal;
+}
+/* Focus never leaves this field while the menu is open; the highlighted row shows where you are. */
+.switcher-popover .repo-search:focus-within { box-shadow: none; }
+.switcher-list { max-block-size: min(320px, 50dvh); padding-inline: var(--pad); overflow-y: auto; overscroll-behavior: contain; }
+.switcher-list > :first-child { padding-block-start: var(--pad); }
+.switcher-list > :last-child { padding-block-end: var(--pad); }
+.switcher-owner { padding: var(--space-2) var(--space-2) var(--space-1); color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.switcher-option, .breadcrumbs .switcher-actions a { display: flex; align-items: center; gap: var(--space-2); min-block-size: 36px; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--color-text); cursor: pointer; }
+.switcher-option[data-active], .switcher-actions a:hover { background: var(--color-bg-hover); }
+.switcher-option[aria-disabled] { cursor: default; }
+.switcher-option svg { flex: none; }
+.switcher-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.switcher-message { margin: 0; padding: var(--space-4) var(--space-3); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.switcher-error { color: var(--color-danger-text); }
+.switcher-actions { padding: var(--pad); border-block-start: 1px solid var(--color-border); }
+.switcher-actions svg { color: var(--color-text-muted); }
+
 .content {
   display: grid;
   gap: var(--space-6);
@@ -170,6 +202,9 @@ kbd {
   .workspace-name { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-width: 560px) {
+  .switcher-popover { position: fixed; inset-block-start: var(--topbar-height); inset-inline: var(--space-2); inline-size: auto; }
+  /* 16px, or iOS zooms the page when the field takes focus. */
+  .repo-search input { font-size: var(--text-md); }
   /* Keep only the current page; the menu covers the rest of the path. */
   .breadcrumbs li:not(:first-child):not(:last-child) { display: none; }
 }

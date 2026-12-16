@@ -40,6 +40,10 @@ pub fn router(state: AppState) -> Router {
         .route("/github/connect", get(github::start_connect))
         .route("/github/setup", get(github::setup_callback))
         .route("/github/templates", get(github::recheck_templates))
+        .route(
+            "/github/repositories",
+            get(github::repositories).post(github::choose_repository),
+        )
         .route("/session", get(policies::session))
         .route("/webhooks/github", post(webhooks::receive))
         // Also under /api, a common prefix for the URL in the App's settings.
@@ -1624,7 +1628,10 @@ mod tests {
     }
 
     /// Mounts installations the signed-in user can see, as (id, repositories).
-    async fn sign_in_with(installations: &[(u64, &[u64])]) -> String {
+    async fn sign_in_with(
+        installations: &[(u64, &[u64])],
+        installed: Option<u64>,
+    ) -> (String, axum::Router, String) {
         use serde_json::json;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, ResponseTemplate};
@@ -1663,33 +1670,89 @@ mod tests {
             )
             .await;
         }
-        let response = get(
-            app,
-            "/github/setup?code=c&state=s",
-            Some("stackspan_gh_state=s"),
-        )
-        .await;
-        location(&response)
+        let uri = match installed {
+            Some(id) => format!("/github/setup?code=c&installation_id={id}&state=s"),
+            None => "/github/setup?code=c&state=s".to_owned(),
+        };
+        let response = get(app.clone(), &uri, Some("stackspan_gh_state=s")).await;
+        let result = location(&response)
             .trim_start_matches(CONNECT_PAGE)
-            .to_owned()
+            .to_owned();
+        (result, app, kept_cookies(&response))
+    }
+
+    /// The cookies a browser would send back after this response.
+    fn kept_cookies(response: &axum::response::Response) -> String {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|c| c.to_str().ok())
+            .filter(|c| !c.contains("Max-Age=0"))
+            .filter_map(|c| c.split(';').next())
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     #[tokio::test]
     async fn sign_in_never_guesses_between_repositories() {
-        assert_eq!(sign_in_with(&[]).await, "not_installed");
-        assert_eq!(sign_in_with(&[(1, &[])]).await, "no_repository");
+        let result = async |installations: &[(u64, &[u64])], installed| {
+            sign_in_with(installations, installed).await.0
+        };
+        assert_eq!(result(&[], None).await, "not_installed");
+        assert_eq!(result(&[(1, &[])], None).await, "no_repository");
+        assert_eq!(result(&[(1, &[]), (2, &[20])], None).await, "connected");
+        let several: &[(u64, &[u64])] = &[(1, &[10, 11]), (2, &[20])];
+        assert_eq!(result(several, None).await, "multiple_repositories");
+        // After an install, the repository just chosen on GitHub is the answer.
+        assert_eq!(result(several, Some(2)).await, "connected");
+        assert_eq!(result(several, Some(1)).await, "multiple_repositories");
+        let other = result(several, Some(3)).await;
+        assert_eq!(other, "installation_not_accessible");
+    }
+
+    #[tokio::test]
+    async fn a_person_picks_a_repository_and_can_switch() {
+        use serde_json::json;
+        let choose = |id: u64| json!({ "repository_id": id });
+        let (result, app, choices) = sign_in_with(&[(1, &[10]), (2, &[20])], None).await;
+        assert_eq!(result, "multiple_repositories");
+        // Nothing is connected until they choose.
+        let before = get(app.clone(), "/session", Some(&choices)).await;
+        assert_eq!(before.status(), StatusCode::UNAUTHORIZED);
+        let listed =
+            json_body(get(app.clone(), "/github/repositories", Some(&choices)).await).await;
         assert_eq!(
-            sign_in_with(&[(1, &[10, 11])]).await,
-            "multiple_repositories"
+            listed,
+            json!({ "more": false, "repositories": [
+                { "id": 10, "repository": "octo/r10" }, { "id": 20, "repository": "octo/r20" }
+            ] })
         );
-        assert_eq!(
-            sign_in_with(&[(1, &[10]), (2, &[20])]).await,
-            "multiple_repositories"
-        );
-        assert_eq!(
-            sign_in_with(&[(1, &[10, 11]), (2, &[20])]).await,
-            "connected"
-        );
+
+        for id in [20, 10] {
+            let chosen = post(&app, "/github/repositories", &choices, choose(id)).await;
+            assert_eq!(chosen.status(), StatusCode::OK);
+            let session = kept_cookies(&chosen);
+            let me = json_body(get(app.clone(), "/session", Some(&session)).await).await;
+            assert_eq!(me["repository_id"], id);
+            assert_eq!(me["login"], "octo-maintainer");
+            // Only the chosen repository: the other one needs a switch.
+            let other = format!("/repositories/{}/runs", 30 - id);
+            let refused = get(app.clone(), &other, Some(&session)).await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        }
+
+        // Not theirs, or not signed in.
+        let outside = post(&app, "/github/repositories", &choices, choose(99)).await;
+        assert_eq!(outside.status(), StatusCode::FORBIDDEN);
+        assert!(outside.headers().get(header::SET_COOKIE).is_none());
+        for cookie in ["", "stackspan_choices=abc.def"] {
+            let refused = post(&app, "/github/repositories", cookie, choose(10)).await;
+            assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+            let none =
+                json_body(get(app.clone(), "/github/repositories", Some(cookie)).await).await;
+            assert_eq!(none["repositories"], json!([]));
+        }
     }
 
     #[tokio::test]
@@ -1880,8 +1943,8 @@ mod tests {
             .collect();
         assert_eq!(
             cookies.len(),
-            3,
-            "clears the state and the legacy /github session, sets the session"
+            4,
+            "clears the state and the legacy /github session, sets the session and the choices"
         );
         assert!(
             cookies

@@ -3,8 +3,7 @@
 
 use serde_json::json;
 use stackspan_github::{
-    AppPrivateKey, GitHubAppConfig, GitHubClient, GitHubError, RepositoryScope, Secret,
-    verify_installation,
+    AppPrivateKey, GitHubAppConfig, GitHubClient, GitHubError, Secret, user_access,
 };
 use url::Url;
 use wiremock::matchers::{body_string_contains, header, method, path};
@@ -44,18 +43,24 @@ async fn mock_token(server: &MockServer) {
         .await;
 }
 
-async fn mock_installations(server: &MockServer, id: u64, selection: &str) {
+async fn mock_installations(server: &MockServer, ids: &[u64]) {
+    let installations: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            json!({
+                "id": id,
+                "account": { "login": "octo", "type": "User" },
+                "repository_selection": "selected",
+                "html_url": format!("https://github.com/settings/installations/{id}")
+            })
+        })
+        .collect();
     Mock::given(method("GET"))
         .and(path("/user/installations"))
         .and(header("authorization", "Bearer user-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "total_count": 1,
-            "installations": [{
-                "id": id,
-                "account": { "login": "octo", "type": "User" },
-                "repository_selection": selection,
-                "html_url": format!("https://github.com/settings/installations/{id}")
-            }]
+            "total_count": installations.len(),
+            "installations": installations
         })))
         .mount(server)
         .await;
@@ -86,34 +91,62 @@ async fn mock_repositories(server: &MockServer, id: u64, names: &[&str]) {
 }
 
 #[tokio::test]
-async fn verifies_a_single_repository_install() {
+async fn lists_every_repository_with_the_new_install_first() {
     let server = MockServer::start().await;
     mock_token(&server).await;
-    mock_installations(&server, 42, "selected").await;
+    mock_installations(&server, &[41, 42]).await;
+    mock_repositories(&server, 41, &["docs", "site"]).await;
     mock_repositories(&server, 42, &["storefront"]).await;
 
-    let verified = verify_installation(&client(&server), &config(), "good-code", 42)
+    let access = user_access(&client(&server), &config(), "good-code", Some(42))
         .await
         .unwrap();
 
-    assert_eq!(verified.installation.account.login, "octo");
-    assert_eq!(verified.user, "octo-maintainer");
-    match verified.scope {
-        RepositoryScope::Single { repository } => {
-            assert_eq!(repository.full_name, "octo/storefront")
-        }
-        other => panic!("expected a single repository, got {other:?}"),
-    }
+    assert_eq!(access.user, "octo-maintainer");
+    let repositories: Vec<_> = access
+        .repositories()
+        .map(|(installation, r)| (installation, r.full_name.as_str()))
+        .collect();
+    assert_eq!(
+        repositories,
+        [
+            (42, "octo/storefront"),
+            (41, "octo/docs"),
+            (41, "octo/site")
+        ]
+    );
+}
+
+/// 41's repositories can't be listed: nothing is mounted for it.
+#[tokio::test]
+async fn one_unreadable_installation_does_not_hide_the_others() {
+    let server = MockServer::start().await;
+    mock_token(&server).await;
+    mock_installations(&server, &[41, 42]).await;
+    mock_repositories(&server, 42, &["storefront"]).await;
+    let (client, config) = (client(&server), config());
+
+    let access = user_access(&client, &config, "good-code", None)
+        .await
+        .unwrap();
+    assert_eq!(access.repositories().count(), 1);
+
+    // But the one the user just installed has to be readable.
+    assert!(
+        user_access(&client, &config, "good-code", Some(41))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
 async fn rejects_an_installation_the_user_cannot_see() {
     let server = MockServer::start().await;
     mock_token(&server).await;
-    mock_installations(&server, 42, "selected").await;
+    mock_installations(&server, &[42]).await;
 
     // Someone edited installation_id in the callback URL.
-    let error = verify_installation(&client(&server), &config(), "good-code", 99)
+    let error = user_access(&client(&server), &config(), "good-code", Some(99))
         .await
         .unwrap_err();
 
@@ -132,7 +165,7 @@ async fn reports_a_bad_code() {
         .mount(&server)
         .await;
 
-    let error = verify_installation(&client(&server), &config(), "stale-code", 42)
+    let error = user_access(&client(&server), &config(), "stale-code", Some(42))
         .await
         .unwrap_err();
 

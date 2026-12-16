@@ -65,7 +65,7 @@ flowchart LR
 - **One Rust binary, two roles.** The API Lambda answers the dashboard and GitHub's webhooks; the worker Lambda (`STACKSPAN_ROLE=worker`) takes the slower steps from SQS: planning, dispatch and collecting results. Locally both run in one process, with an in-process queue.
 - **The model proposes; `stackspan-core` decides.** Bedrock may suggest a plan, but the plan compiler, replanning rules and release gate are deterministic Rust with no I/O, and they decide from the policy and GitHub's own record of each run.
 - **State and evidence.** Runs, policy versions, sessions, the audit history and usage slots live in DynamoDB, each change a versioned conditional write. On approval, the evidence manifest is also written to S3 under its SHA-256, which S3 verifies, and never overwritten (`services/api/src/evidence.rs`).
-- **No Cognito or Step Functions.** People sign in through the GitHub App installation, and the session is limited to one repository. SQS and DynamoDB's conditional writes give the retries and single dispatch that Step Functions would have, the fallback PRD §10 allows.
+- **No Cognito or Step Functions.** People sign in through the GitHub App installation, and each session works on one repository, which people with several choose and switch. SQS and DynamoDB's conditional writes give the retries and single dispatch that Step Functions would have, the fallback PRD §10 allows.
 
 ## Prerequisites
 
@@ -99,7 +99,7 @@ Open <http://localhost:3000> for the landing page, or <http://localhost:3000/das
 
 ## Connect GitHub locally (onboarding steps 1–3)
 
-The API installs a GitHub App on one repository and verifies the install. You need your own GitHub App for development:
+The API installs a GitHub App on the repositories you choose and verifies the install. You need your own GitHub App for development:
 
 1. On GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**.
 2. Set **Homepage URL** to `http://localhost:3000` and **Callback URL** to `http://localhost:3000/api/github/setup`. The dashboard proxies the API at `/api` (`apps/web/next.config.ts`, target `STACKSPAN_API_URL`, default `http://localhost:8787`), so the session cookie belongs to the dashboard's own site.
@@ -119,7 +119,7 @@ cd apps/web && npx --yes pnpm@10.32.1 dev                 # http://localhost:300
 
 The API reads `services/api/.env` wherever it is started from.
 
-Open <http://localhost:3000/dashboard/repositories/connect> and choose **Install on GitHub**. On GitHub, choose **Only select repositories** and pick one. GitHub sends you to the API's callback, which verifies the install and redirects back to the connect page with `?result=` saying how it went. With exactly one repository, a signed session cookie remembers it for one hour; otherwise the page says how to fix the repository selection.
+Open <http://localhost:3000/dashboard/repositories/connect> and choose **Install on GitHub**. On GitHub, choose **Only select repositories** and pick one or more. GitHub sends you to the API's callback, which verifies the install and redirects back to the connect page with `?result=` saying how it went. With one repository, Stackspan connects it; with several, in one account or across your organizations, the page asks which one. Signed cookies remember the choice and the list for one hour, so you can switch from the top bar without signing in again, but every page and every action works on the connected repository only. "All repositories" is refused: the app should see only what it releases.
 
 If the app is already installed, for example from GitHub's own pages, or the hour is up, choose **Connect existing install**. GitHub only asks you to sign in, and Stackspan finds the install.
 
