@@ -97,6 +97,25 @@
 .step-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .step-locked { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); }
 
+/* Choosing a repository */
+
+.repo-search { display: flex; align-items: center; gap: var(--space-2); block-size: 44px; padding-inline: var(--space-3); border-block-end: 1px solid var(--color-border); color: var(--color-text-muted); }
+.repo-search svg { flex: none; }
+.repo-search input { flex: 1; min-inline-size: 0; block-size: 100%; padding: 0; border: 0; outline: none; background: none; color: var(--color-text); }
+.repo-search input::placeholder { color: var(--color-text-muted); }
+.repo-search:focus-within { box-shadow: inset 0 0 0 2px var(--color-focus); }
+.repo-list-header { flex-wrap: wrap; }
+.repo-list-title { display: grid; flex: 1; gap: var(--space-1); min-inline-size: min(100%, 240px); }
+.repo-list-title h2 { font-size: var(--text-md); line-height: var(--leading-md); font-weight: 600; }
+.repo-list-search { padding-inline: var(--space-4); }
+.repo-list-error { padding: var(--space-3) var(--space-4) 0; }
+.repo-list-empty { padding: var(--space-8) var(--space-4); text-align: center; overflow-wrap: anywhere; }
+.repo-list { margin: 0; padding: 0; max-block-size: 520px; overflow-y: auto; list-style: none; }
+.repo-list li { display: flex; align-items: center; gap: var(--space-3); min-block-size: 56px; padding: var(--space-2) var(--space-4); }
+.repo-list li + li { border-block-start: 1px solid var(--color-border); }
+.repo-list-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.repo-list-name strong { font-weight: 500; }
+
 /* Tiles: integrations and demo scenarios */
 
 .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--space-4); }

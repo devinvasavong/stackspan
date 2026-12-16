@@ -6,8 +6,9 @@ import { IconCheck } from "@/components/icons";
 import { Notice, type NoticeTone } from "@/components/ui/notice";
 import { StatusIcon } from "@/components/ui/status";
 import { toast } from "@/components/ui/toast";
-import { api, type PreviewTarget, type ReceivedEvent, type Session, type TemplateCheck, type VariablesCheck } from "@/lib/api";
+import { api, type PreviewTarget, type ReceivedEvent, type RepositoryChoices, type Session, type TemplateCheck, type VariablesCheck } from "@/lib/api";
 import { apiUrl, routes } from "@/lib/routes";
+import { RepositoryList } from "../repository/repository-list";
 
 const installUrl = apiUrl("github/install");
 /** Signs in without installing again, for an app that's already on the repository. */
@@ -16,20 +17,21 @@ const connectUrl = apiUrl("github/connect");
 /**
  * What GitHub's install callback reported (`?result=` from GET /github/setup):
  * a bold lead that says what happened, what to do, and the fix as a button.
- * "connected" is handled separately, once the session says which repository.
+ * "connected" is handled separately, once the session says which repository,
+ * and "multiple_repositories" shows only if the list to choose from is missing.
  */
 const RESULTS: Record<string, { tone: NoticeTone; title: string; body: ReactNode; action?: "install" | "configure" | "connect" }> = {
   all_repositories: {
     tone: "warning",
-    title: "Select exactly one repository",
-    body: "The app was installed on all of your repositories. Stackspan works on one at a time: on GitHub, choose “Only select repositories” and pick one.",
+    title: "Select repositories one by one",
+    body: "The app was installed on all of your repositories. On GitHub, choose “Only select repositories” and pick the ones Stackspan should release.",
     action: "configure",
   },
   multiple_repositories: {
     tone: "warning",
-    title: "Select exactly one repository",
-    body: "More than one repository is selected. On GitHub, leave only the repository Stackspan should release.",
-    action: "configure",
+    title: "Choose a repository",
+    body: "The app is installed on more than one repository. Connect again to choose which one to work on.",
+    action: "connect",
   },
   no_repository: {
     tone: "warning",
@@ -111,12 +113,16 @@ type Load =
   | { kind: "disconnected" }
   | { kind: "connected"; session: Session };
 
+const NO_CHOICES: RepositoryChoices = { repositories: [], more: false };
+
 type StepState = "done" | "current" | "waiting";
 type Step = { title: string; body: ReactNode; state: StepState; action: ReactNode };
 
 /** Onboarding (PRD §6.1) as a live checklist: each step reads its real state from the API. */
 export function ConnectSteps({ result }: { result?: string }) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
+  const [choices, setChoices] = useState(NO_CHOICES);
+  const [switching, setSwitching] = useState(false);
   const [templates, setTemplates] = useState<TemplateCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
@@ -130,8 +136,9 @@ export function ConnectSteps({ result }: { result?: string }) {
   const refresh = useCallback(async () => {
     const id = ++run.current;
     setLoad({ kind: "loading" });
-    const session = await api.session();
+    const [session, available] = await Promise.all([api.session(), api.repositories()]);
     if (id !== run.current) return;
+    setChoices(available.ok ? available.data : NO_CHOICES);
     if (!session.ok) {
       setLoad(session.status === 0 ? { kind: "unreachable" } : { kind: "disconnected" });
       return;
@@ -179,6 +186,9 @@ export function ConnectSteps({ result }: { result?: string }) {
   const session = load.kind === "connected" ? load.session : null;
   const ready = templates?.status === "checked" && templates.ready;
 
+  // Nothing else on this page matters until one is chosen.
+  const choosing = choices.repositories.length > 0 && (switching || load.kind === "disconnected");
+
   const step1: Step = session
     ? {
         title: "Install the GitHub App",
@@ -188,15 +198,20 @@ export function ConnectSteps({ result }: { result?: string }) {
           </>
         ),
         state: "done",
-        action: (
-          <a className="button button-secondary" href={installUrl}>
-            Change repository
-          </a>
-        ),
+        action:
+          choices.repositories.length > 1 ? (
+            <button type="button" className="button button-secondary" onClick={() => setSwitching(true)}>
+              Switch repository
+            </button>
+          ) : (
+            <a className="button button-secondary" href={installUrl}>
+              Manage on GitHub
+            </a>
+          ),
       }
     : {
         title: "Install the GitHub App",
-        body: "Select exactly one repository. Stackspan requests read, workflow dispatch and checks permissions.",
+        body: "Select the repositories Stackspan should release. It requests read, workflow dispatch and checks permissions.",
         state: load.kind === "loading" ? "waiting" : "current",
         action:
           load.kind === "loading" ? (
@@ -411,30 +426,44 @@ export function ConnectSteps({ result }: { result?: string }) {
             )}
           </Notice>
         ) : null}
-        <CallbackNotice result={notice} session={session} loading={load.kind === "loading"} onDismiss={() => setNotice(null)} />
+        <CallbackNotice result={choosing ? null : notice} session={session} loading={load.kind === "loading"} onDismiss={() => setNotice(null)} />
       </div>
 
-      <ol className="steps" aria-busy={load.kind === "loading"}>
-        {steps.map((step, index) => (
-          <li className="step" key={step.title} data-state={step.state} aria-current={step.state === "current" ? "step" : undefined}>
-            <span className="step-marker">
-              {step.state === "done" ? (
-                <>
-                  <IconCheck size={14} strokeWidth={3} aria-hidden="true" />
-                  <span className="visually-hidden">Done:</span>
-                </>
-              ) : (
-                <span aria-hidden="true">{index + 1}</span>
-              )}
-            </span>
-            <div className="step-copy">
-              <h2>{step.title}</h2>
-              <div className="step-body">{step.body}</div>
-            </div>
-            {step.action}
-          </li>
-        ))}
-      </ol>
+      {choosing ? (
+        <RepositoryList
+          choices={choices}
+          connectedId={session?.repository_id ?? null}
+          action={
+            session ? (
+              <button type="button" className="button button-secondary" onClick={() => setSwitching(false)}>
+                Cancel
+              </button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <ol className="steps" aria-busy={load.kind === "loading"}>
+          {steps.map((step, index) => (
+            <li className="step" key={step.title} data-state={step.state} aria-current={step.state === "current" ? "step" : undefined}>
+              <span className="step-marker">
+                {step.state === "done" ? (
+                  <>
+                    <IconCheck size={14} strokeWidth={3} aria-hidden="true" />
+                    <span className="visually-hidden">Done:</span>
+                  </>
+                ) : (
+                  <span aria-hidden="true">{index + 1}</span>
+                )}
+              </span>
+              <div className="step-copy">
+                <h2>{step.title}</h2>
+                <div className="step-body">{step.body}</div>
+              </div>
+              {step.action}
+            </li>
+          ))}
+        </ol>
+      )}
     </>
   );
 }
@@ -457,12 +486,13 @@ function CallbackNotice({
     if (loading || !session) return null;
     return (
       <Notice tone="success" title={`Connected ${session.repository}`} onDismiss={onDismiss}>
-        The GitHub App can see this repository and nothing else. Next, Stackspan checks the workflow templates below.
+        Stackspan works only on this repository until you switch. Next, it checks the workflow templates below.
       </Notice>
     );
   }
   const known = RESULTS[result];
-  if (!known) return null;
+  // Wait to see whether there's a list to choose from.
+  if (!known || (result === "multiple_repositories" && loading)) return null;
   return (
     <Notice
       tone={known.tone}

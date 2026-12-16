@@ -141,19 +141,6 @@ impl GitHubClient {
         Ok(all)
     }
 
-    /// Finds `installation_id` among the installations this user can access.
-    pub async fn find_user_installation(
-        &self,
-        token: &UserToken,
-        installation_id: u64,
-    ) -> Result<Installation, GitHubError> {
-        self.user_installations(token)
-            .await?
-            .into_iter()
-            .find(|i| i.id == installation_id)
-            .ok_or(GitHubError::InstallationNotAccessible(installation_id))
-    }
-
     /// Repositories the user can access through this installation.
     pub async fn installation_repositories(
         &self,

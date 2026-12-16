@@ -8,6 +8,7 @@ import { routes } from "@/lib/routes";
 import { api, type Session } from "@/lib/api";
 import { Logo } from "../brand/logo";
 import { NavIconFor } from "../icons";
+import { RepositorySwitcher } from "./repository-switcher";
 import { ThemeToggle } from "../theme/theme-controls";
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -112,7 +113,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <path d="M4 7h16M4 12h16M4 17h16" />
             </svg>
           </button>
-          <Breadcrumbs pathname={pathname} repository={session?.repository ?? null} />
+          <Breadcrumbs pathname={pathname} session={session ?? null} />
           <div className="topbar-end">
             {pathname === routes.emulator ? <span className="badge badge-outline">Local emulator · read-only</span> : null}
             <ThemeToggle />
@@ -127,7 +128,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-function Breadcrumbs({ pathname, repository }: { pathname: string; repository: string | null }) {
+function Breadcrumbs({ pathname, session }: { pathname: string; session: Session | null }) {
+  const repository = session?.repository ?? null;
   const segments = pathname.split("/").filter(Boolean);
   // The public demo runs on its own repository, whatever this browser is connected to.
   const demo = isCurrent(pathname, routes.demo);
@@ -151,6 +153,7 @@ function Breadcrumbs({ pathname, repository }: { pathname: string; repository: s
             </span>
             <span className={`workspace-name${demo ? "" : repository ? " mono" : " muted"}`}>{workspace}</span>
           </Link>
+          {demo ? null : <RepositorySwitcher connectedId={session?.repository_id ?? null} />}
         </li>
         {crumbs.length === 0 ? (
           <li>

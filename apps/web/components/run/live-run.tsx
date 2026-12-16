@@ -127,7 +127,11 @@ export function LiveRunDetail({ runId, tab = "overview" }: { runId: string; tab?
               </Link>
             }
           >
-            There&apos;s no run with this id in the connected repository.
+            There&apos;s no run with this id in the connected repository. If it belongs to another one,{" "}
+            <Link className="text-link" href={routes.connectRepository}>
+              switch repository
+            </Link>{" "}
+            and open the link again.
           </Notice>
         ) : (
           <LoadError title="Couldn't load the run" message={state.message} onRetry={reload} />
